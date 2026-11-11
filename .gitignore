@@ -3,7 +3,7 @@ config.yaml
 
 # Dados e saídas (contêm dados de clientes / são gerados)
 data/
-saidas/
+/saidas/
 
 # Python
 .venv/
@@ -15,3 +15,9 @@ __pycache__/
 
 # Logs do orquestrador
 logs/
+
+# Análises ad hoc (banco e entregas são gerados; notebooks e SQL são versionados)
+adhoc/analise.duckdb
+adhoc/analise.duckdb.wal
+adhoc/saidas/*.xlsx
+.ipynb_checkpoints/

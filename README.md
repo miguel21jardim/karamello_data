@@ -30,6 +30,7 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 | `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda/devolução, de-paras de `ref/` e checagens (vendas por mês e por loja, pendências de cadastro). |
 | `gold.py` | Relatórios de estoque da coleção atual: ranking de produtos, cobertura, vendas por tamanho/linha, ameaças de ruptura e valor médio. |
 | `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio. |
+| `dashboards/` | Dashboard de performance de produto (Streamlit): produtos, tamanhos, categorias e cores. Abrir com `dashboardsbrir_dashboard.bat`. Detalhes em `dashboards/README.md`. |
 | `check.py` | Conferência rápida da camada raw (usada para validar as regras de venda). |
 | `conferir_referencia.py` | Diagnóstico de estoque de uma referência por variação e loja. Uso: `python conferir_referencia.py 012127` |
 | `verificar_clientes.py` | Compara a base de clientes legada com o cadastro do Microvix (`--atualizar` baixa o cadastro de novo). |
@@ -49,6 +50,7 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 - `lojas.csv`: código e nome de cada loja por CNPJ.
 - `categorias.csv`: de-para de setor/linha para categoria/subcategoria.
 - `tamanhos.csv`: padronização, grupo e ordem dos tamanhos.
+- `cores.csv`: de-para da cor do cadastro para a família de cor (usado no dashboard).
 - `ModeloImportacaoCliente.xlsx`: modelo de importação de clientes do Microvix.
 
 ## Como rodar

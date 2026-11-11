@@ -24,6 +24,7 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 
 | Script | O que faz |
 |---|---|
+| `run_pipeline.py` | Orquestra a rotina completa (extract → transform → gold → relatório) com log, trava e código de saída. `run_pipeline.bat` é o ponto de entrada do Agendador e `agendar_tarefa.ps1` registra a tarefa. |
 | `client.py` | Cliente mínimo da WebApi Microvix: monta o XML, faz a chamada e converte o retorno em DataFrame. |
 | `extract.py` | Extração para a camada raw. Etapas: `lojas`, `produtos`, `movimento`, `estoque` ou `tudo`. A primeira carga de movimento vai mês a mês; depois é incremental pelo `timestamp`, guardado em `data/state.json`. |
 | `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda/devolução, de-paras de `ref/` e checagens (vendas por mês e por loja, pendências de cadastro). |
@@ -59,14 +60,30 @@ pip install -r requirements.txt
 copy config.example.yaml config.yaml    # depois preencha a chave e os CNPJs
 ```
 
-Rotina de atualização:
+Rotina de atualização (tudo de uma vez, com log em `logs/`):
 
 ```bash
-python extract.py tudo
-python transform.py
-python gold.py
-python relatorio_excel.py
+run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio
+run_pipeline.bat --a-partir transform  # retoma a partir de uma etapa
+run_pipeline.bat --so gold             # roda só uma etapa
 ```
+
+O `run_pipeline.py` interrompe tudo se `extract` ou `transform` falhar. `gold` e `relatorio` rodam
+independentes um do outro. Uma trava (`data/pipeline.lock`) impede duas execuções ao mesmo tempo, e logs
+com mais de 30 dias são apagados. Código de saída: `0` ok, `1` alguma etapa falhou, `2` já estava rodando.
+Se der `PermissionError`, quase sempre é uma planilha de saída aberta no Excel.
+
+### Agendamento (Agendador de Tarefas do Windows)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\agendar_tarefa.ps1                 # todo dia às 06:00
+powershell -ExecutionPolicy Bypass -File .\agendar_tarefa.ps1 -Horario 05:30
+powershell -ExecutionPolicy Bypass -File .\agendar_tarefa.ps1 -Remover
+```
+
+Cria a tarefa "Karamello Pipeline", que roda `run_pipeline.bat` com o seu usuário quando ele está logado.
+Se o PC estiver desligado no horário, ela roda assim que possível. Para conferir, use
+`Get-ScheduledTaskInfo -TaskName 'Karamello Pipeline'` (`LastTaskResult` 0 = sucesso) e o log mais recente em `logs/`.
 
 ## Dados e segredos
 

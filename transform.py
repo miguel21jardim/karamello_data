@@ -1,0 +1,163 @@
+"""Camada curated: raw (Parquet da API) -> fato_vendas, dim_produto e dim_loja para o Power BI.
+
+Reconstrói tudo a cada execução (o volume é pequeno). Rodar depois do extract.py:
+    python transform.py
+"""
+from pathlib import Path
+
+import duckdb
+
+RAW = Path("data/raw")
+OUT = Path("data/curated")
+OUT.mkdir(parents=True, exist_ok=True)
+
+con = duckdb.connect()
+
+# ---------- 1. Upsert: fica a versão mais recente de cada registro (maior timestamp) ----------
+con.sql(f"""
+create view mov as
+select * exclude (rn) from (
+    select *, row_number() over (
+        partition by _cnpj_consulta, transacao
+        order by try_cast("timestamp" as bigint) desc, _extraido_em desc) as rn
+    from read_parquet('{RAW}/LinxMovimento/**/*.parquet', union_by_name = true)
+) where rn = 1
+""")
+
+con.sql(f"""
+create view prod as
+select * exclude (rn) from (
+    select *, row_number() over (
+        partition by cod_produto
+        order by try_cast("timestamp" as bigint) desc, _extraido_em desc) as rn
+    from read_parquet('{RAW}/LinxProdutos/**/*.parquet', union_by_name = true)
+) where rn = 1
+""")
+
+con.sql(f"""
+create view est as
+select * exclude (rn) from (
+    select *, row_number() over (
+        partition by _cnpj_consulta, cod_produto
+        order by try_cast("timestamp" as bigint) desc, _extraido_em desc) as rn
+    from read_parquet('{RAW}/LinxProdutosDetalhes/**/*.parquet', union_by_name = true)
+) where rn = 1
+""")
+
+# ---------- 2. De-paras ----------
+con.sql("create view ref_lojas as select * from read_csv('ref/lojas.csv', all_varchar = true)")
+con.sql("create view ref_tamanhos as select * from read_csv('ref/tamanhos.csv', all_varchar = true)")
+con.sql("create view ref_categorias as select * from read_csv('ref/categorias.csv', all_varchar = true)")
+
+# ---------- 3. Fato de vendas (grão: item do documento) ----------
+# Regra de venda (validada no check.py):
+#   vendas     = operacao S com tipo_transacao vazio, S ou V   (natureza "VENDA DE MERCADORIA")
+#   devoluções = operacao DS                                    (entram com sinal negativo)
+#   excluídos  = transferências (T, D), ajuste de estoque (J), reserva (R), cancelados e excluídos
+# Os campos CHAR do Microvix chegam com espaço à direita ('S '), por isso o trim().
+con.sql("""
+create table fato_vendas as
+with base as (
+    select *,
+           trim(operacao) as op,
+           coalesce(trim(tipo_transacao), '') as tipo,
+           case when trim(operacao) = 'DS' then -1 else 1 end as sinal
+    from mov
+    where trim(cancelado) = 'N' and trim(excluido) = 'N' and trim(soma_relatorio) = 'S'
+)
+select
+    _cnpj_consulta                                         as cnpj,
+    try_cast(transacao as bigint)                          as transacao,
+    identificador                                          as documento_id,
+    cast(try_cast(data_documento as timestamp) as date)    as data,
+    trim(hora_lancamento)                                  as hora,
+    try_cast(cod_produto as bigint)                        as cod_produto,
+    try_cast(cod_vendedor as integer)                      as cod_vendedor,
+    case when op = 'DS' then 'Devolução' else 'Venda' end  as tipo_movimento,
+    sinal * try_cast(quantidade as double)                 as quantidade,
+    round(sinal * try_cast(valor_liquido as double), 2)    as valor_liquido,
+    try_cast(preco_unitario as double)                     as preco_unitario,
+    try_cast(preco_tabela_epoca as double)                 as preco_tabela
+from base
+where (op = 'S' and tipo in ('', 'S', 'V')) or op = 'DS'
+""")
+
+# ---------- 4. Dimensões ----------
+con.sql("""
+create table dim_produto as
+with p as (
+    select *, coalesce(nullif(trim(desc_tamanho), ''), '(vazio)') as tam_orig
+    from prod
+)
+select
+    try_cast(p.cod_produto as bigint)                     as cod_produto,
+    trim(p.referencia)                                    as referencia,
+    trim(p.nome)                                          as nome,
+    trim(p.desc_cor)                                      as cor,
+    coalesce(t.tamanho, p.tam_orig)                       as tamanho,
+    coalesce(t.grupo_tamanho, 'Não mapeado')              as grupo_tamanho,
+    coalesce(try_cast(t.ordem as integer), 998)           as ordem_tamanho,
+    coalesce(c.categoria, 'Não mapeado')                  as categoria,
+    coalesce(c.subcategoria, trim(p.desc_linha))          as subcategoria,
+    trim(p.desc_colecao)                                  as colecao,
+    trim(p.desc_marca)                                    as marca,
+    coalesce(c.revisar_cadastro, 'S')                     as revisar_cadastro
+from p
+left join ref_tamanhos   t on t.tamanho_original = p.tam_orig
+left join ref_categorias c on c.desc_setor = trim(p.desc_setor) and c.desc_linha = trim(p.desc_linha)
+""")
+
+con.sql("""
+create table dim_loja as
+select cnpj, try_cast(codigo_loja as integer) as codigo_loja, nome_loja,
+       codigo_loja || ' - ' || nome_loja as loja, cnpj_formatado
+from ref_lojas
+""")
+
+# Estoque atual: uma linha por produto x loja (saldo é sempre o atual, não histórico)
+con.sql("""
+create table fato_estoque as
+select
+    _cnpj_consulta                          as cnpj,
+    try_cast(cod_produto as bigint)         as cod_produto,
+    try_cast(quantidade as double)          as estoque,
+    try_cast(preco_venda as double)         as preco_venda,
+    try_cast(custo_medio as double)         as custo_medio
+from est
+""")
+
+for tabela in ["fato_vendas", "fato_estoque", "dim_produto", "dim_loja"]:
+    con.sql(f"copy {tabela} to '{OUT / tabela}.parquet' (format parquet)")
+    n = con.sql(f"select count(*) from {tabela}").fetchall()[0][0]
+    print(f"{tabela}: {n} linhas -> {OUT / tabela}.parquet")
+
+# ---------- 5. Validação: comparar com o relatório de vendas do Microvix ----------
+print("\n== Vendas por mês (compare com o Microvix) ==")
+con.sql("""
+select strftime(data, '%Y-%m') as mes,
+       round(sum(valor_liquido) filter (where tipo_movimento = 'Venda'), 2)      as venda_bruta,
+       round(-sum(valor_liquido) filter (where tipo_movimento = 'Devolução'), 2) as devolucoes,
+       round(sum(valor_liquido), 2)                                              as venda_liquida,
+       sum(quantidade)                                                           as pecas_liquidas,
+       count(distinct documento_id) filter (where tipo_movimento = 'Venda')      as cupons
+from fato_vendas group by all order by mes
+""").show()
+
+print("\n== Vendas líquidas por loja e mês ==")
+con.sql("""
+pivot (select l.loja, strftime(f.data, '%Y-%m') as mes, f.valor_liquido
+       from fato_vendas f left join dim_loja l using (cnpj))
+on mes using round(sum(valor_liquido), 2) group by loja order by loja
+""").show()
+
+print("\n== Pendências de cadastro ==")
+con.sql("""
+select 'venda sem produto no cadastro' as pendencia, count(*) as linhas
+from fato_vendas f anti join dim_produto p using (cod_produto)
+union all
+select 'produto com setor/linha fora do de-para', count(*) from dim_produto where categoria = 'Não mapeado'
+union all
+select 'produto com tamanho fora do de-para', count(*) from dim_produto where grupo_tamanho = 'Não mapeado'
+union all
+select 'estoque negativo (produto x loja)', count(*) from fato_estoque where estoque < 0
+""").show()

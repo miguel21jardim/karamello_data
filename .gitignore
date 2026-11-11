@@ -1,0 +1,14 @@
+# Segredos
+config.yaml
+
+# Dados e saídas (contêm dados de clientes / são gerados)
+data/
+saidas/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Excel temporário
+~$*.xlsx

@@ -1,0 +1,24 @@
+tamanho_original,tamanho,grupo_tamanho,ordem
+PP,PP,Letras,10
+P,P,Letras,20
+M,M,Letras,30
+G,G,Letras,40
+GG,GG,Letras,50
+XG,XG,Letras,60
+G1,G1,Plus size,110
+G2,G2,Plus size,120
+G3,G3,Plus size,130
+34,34,Numeração,234
+35,35,Numeração,235
+36,36,Numeração,236
+37,37,Numeração,237
+38,38,Numeração,238
+40,40,Numeração,240
+42,42,Numeração,242
+44,44,Numeração,244
+46,46,Numeração,246
+48,48,Numeração,248
+50,50,Numeração,250
+UN,Único,Único,900
+UNICO,Único,Único,900
+(vazio),Sem tamanho,Sem tamanho,999

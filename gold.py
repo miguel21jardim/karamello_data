@@ -1,0 +1,333 @@
+"""Camada gold: relatórios de gestão de estoque da coleção atual, em Excel.
+
+Rodar depois do transform.py:
+    python gold.py                      # detecta a coleção atual sozinho
+    python gold.py --colecao "VERAO 26" # força uma coleção (nome igual ao desc_colecao)
+
+Saída (sobrescreve a cada execução, nomes fixos para o Power BI ler depois):
+    data/gold/01_ranking_produtos.xlsx
+    data/gold/02_cobertura.xlsx
+    data/gold/03_vendas_tamanho_linha.xlsx
+    data/gold/04_ameacas_ruptura.xlsx
+    data/gold/05_valor_medio.xlsx
+
+Regras (requerimento validado com o cliente):
+    - Escopo: só produtos da coleção atual (inclui as básicas).
+    - Produto = referência (agrupa cores e tamanhos). Categoria = linha (desc_linha).
+    - Vendas líquidas: devoluções já entram negativas na fato_vendas.
+    - Cobertura (dias) = estoque atual / venda média diária dos últimos 30 dias.
+      Baixa < 20 dias · Adequada 20 a 45 · Excesso > 45 (ideal ~40).
+    - Ameaça de ruptura: referência + tamanho com cobertura < 20 dias, por loja e consolidado.
+"""
+import argparse
+import datetime as dt
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+from openpyxl import load_workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+RAW = Path("data/raw")
+CUR = Path("data/curated")
+GOLD = Path("data/gold")
+GOLD.mkdir(parents=True, exist_ok=True)
+
+JANELA_DIAS = 30        # janela da venda média
+COB_BAIXA = 20          # abaixo disso: baixa cobertura / ameaça
+COB_EXCESSO = 45        # acima disso: excesso
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--colecao", help="força a coleção (texto igual ao desc_colecao do Microvix)")
+args = ap.parse_args()
+
+con = duckdb.connect()
+for t in ["fato_vendas", "fato_estoque", "dim_produto", "dim_loja"]:
+    con.sql(f"create view {t} as select * from read_parquet('{CUR / t}.parquet')")
+
+# id_colecao, dt_inclusao e desc_linha não estão na dim_produto: pega da raw (versão mais recente)
+con.sql(f"""
+create view prod_extra as
+select try_cast(cod_produto as bigint)        as cod_produto,
+       try_cast(id_colecao as integer)        as id_colecao,
+       try_cast(dt_inclusao as timestamp)     as dt_inclusao,
+       coalesce(nullif(trim(desc_linha), ''), '(sem linha)') as linha
+from read_parquet('{RAW}/LinxProdutos/**/*.parquet', union_by_name = true)
+qualify row_number() over (partition by cod_produto
+                           order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
+""")
+
+# data de referência = último dia com venda (evita "zerar" a média se a extração estiver atrasada)
+DATA_REF = con.sql("select max(data) from fato_vendas").fetchall()[0][0]
+DATA_INI_JANELA = DATA_REF - dt.timedelta(days=JANELA_DIAS - 1)
+
+# ---------------------------------------------------------------------
+# 1. Coleção atual
+# ---------------------------------------------------------------------
+print("\n== Coleções com venda nos últimos 30 dias ==")
+con.sql(f"""
+select p.colecao, x.id_colecao, sum(f.quantidade) as pecas_30d,
+       min(x.dt_inclusao)::date as primeira_inclusao
+from fato_vendas f join dim_produto p using (cod_produto) join prod_extra x using (cod_produto)
+where f.data >= DATE '{DATA_INI_JANELA}'
+group by all order by x.id_colecao desc
+""").show()
+
+if args.colecao:
+    COLECAO = args.colecao.strip()
+else:
+    # regra: maior id_colecao entre as coleções que já venderam nos últimos 30 dias
+    # (ignora coleção recém-cadastrada que ainda não chegou na loja)
+    COLECAO = con.sql(f"""
+    select p.colecao from fato_vendas f
+    join dim_produto p using (cod_produto) join prod_extra x using (cod_produto)
+    where f.data >= DATE '{DATA_INI_JANELA}' and p.colecao is not null
+    order by x.id_colecao desc nulls last limit 1
+    """).fetchall()[0][0]
+print(f"Coleção usada: {COLECAO}  (para forçar outra: python gold.py --colecao \"NOME\")")
+
+con.sql(f"""
+create view sku as
+select p.cod_produto, coalesce(p.referencia, '(sem referência)') as referencia, p.nome,
+       p.tamanho, p.ordem_tamanho, x.linha
+from dim_produto p join prod_extra x using (cod_produto)
+where p.colecao = '{COLECAO.replace("'", "''")}'
+""")
+
+# Se a coleção começou há menos de 30 dias, a média usa só os dias desde a primeira venda
+primeira_venda = con.sql("select min(data) from fato_vendas join sku using (cod_produto)").fetchall()[0][0]
+DIAS = max(1, min(JANELA_DIAS, (DATA_REF - primeira_venda).days + 1))
+INI = DATA_REF - dt.timedelta(days=DIAS - 1)
+print(f"Vendas da coleção desde {primeira_venda:%d/%m/%Y} · média diária sobre {DIAS} dias "
+      f"({INI:%d/%m} a {DATA_REF:%d/%m/%Y})")
+
+
+# nome "limpo" da referência: prefixo comum aos nomes dos SKUs
+def nome_base(nomes):
+    nomes = [n for n in nomes if n]
+    if not nomes:
+        return None
+    pref = nomes[0]
+    for n in nomes[1:]:
+        while not n.startswith(pref):
+            pref = pref[:-1]
+    if any(len(n) > len(pref) and n[len(pref)] != " " for n in nomes):
+        pref = pref[: pref.rfind(" ")] if " " in pref else ""
+    return pref.strip() or nomes[0]
+
+
+skus = con.sql("select * from sku").df()
+NOME = skus.groupby("referencia")["nome"].apply(lambda s: nome_base(list(s))).rename("produto")
+LINHA = skus.groupby("referencia")["linha"].agg(lambda s: s.mode().iat[0]).rename("linha")
+ATTR = pd.concat([NOME, LINHA], axis=1).reset_index()
+
+
+def classificar(cob):
+    if pd.isna(cob):
+        return "Sem venda"
+    if cob < COB_BAIXA:
+        return "Baixa"
+    if cob <= COB_EXCESSO:
+        return "Adequada"
+    return "Excesso"
+
+
+def cobertura(estoque, venda_periodo):
+    media = venda_periodo / DIAS
+    if estoque <= 0:
+        return 0.0
+    return estoque / media if media > 0 else float("nan")
+
+
+# ---------------------------------------------------------------------
+# Escrita do Excel (tabela simples: cabeçalho, filtro, formatos)
+# ---------------------------------------------------------------------
+FMT = {"R$": 'R$ #,##0.00', "qtd": '#,##0', "pct": '0.0%', "dias": '0.0'}
+CAB_FONT = Font(name="Arial", bold=True, color="FFFFFF")
+CAB_FILL = PatternFill("solid", fgColor="4A2C5E")
+NOTA = (f"Coleção {COLECAO} · dados até {DATA_REF:%d/%m/%Y} · gerado em "
+        f"{dt.datetime.now():%d/%m/%Y %H:%M}")
+
+
+def salvar(arquivo, abas):
+    """abas: lista de (nome_aba, dataframe, {coluna: formato})"""
+    caminho = GOLD / arquivo
+    with pd.ExcelWriter(caminho, engine="openpyxl") as xw:
+        for nome, df, fmts in abas:
+            df.to_excel(xw, sheet_name=nome, index=False, startrow=2)
+    wb = load_workbook(caminho)
+    for nome, df, fmts in abas:
+        ws = wb[nome]
+        ws["A1"] = NOTA
+        ws["A1"].font = Font(name="Arial", italic=True, color="666666")
+        for j, col in enumerate(df.columns, start=1):
+            c = ws.cell(row=3, column=j)
+            c.font, c.fill = CAB_FONT, CAB_FILL
+            larg = max([len(str(col))] + [len(str(v)) for v in df[col].head(500)]) + 2
+            ws.column_dimensions[get_column_letter(j)].width = min(max(larg, 10), 45)
+            fmt = FMT.get(fmts.get(col, ""))
+            for i in range(4, len(df) + 4):
+                cel = ws.cell(row=i, column=j)
+                cel.font = Font(name="Arial")
+                if fmt:
+                    cel.number_format = fmt
+        ws.freeze_panes = "B4"
+        if len(df):
+            ws.auto_filter.ref = f"A3:{get_column_letter(len(df.columns))}{len(df) + 3}"
+    wb.save(caminho)
+    print(f"  {caminho}  ({', '.join(f'{n}: {len(d)} linhas' for n, d, _ in abas)})")
+
+
+print("\nGerando relatórios:")
+
+# ---------------------------------------------------------------------
+# Bases por referência (consolidado) e por referência + tamanho + loja
+# ---------------------------------------------------------------------
+ref = con.sql(f"""
+with v as (
+    select s.referencia,
+           sum(f.quantidade) as pecas, sum(f.valor_liquido) as faturamento,
+           sum(f.quantidade) filter (where f.data >= DATE '{INI}') as pecas_janela,
+           sum(f.preco_tabela * f.quantidade) as tabela_x_qtd
+    from fato_vendas f join sku s using (cod_produto) group by all
+), e as (
+    select s.referencia, sum(greatest(e.estoque, 0)) as estoque
+    from fato_estoque e join sku s using (cod_produto) group by all
+), r as (select distinct referencia from sku)
+select r.referencia, coalesce(v.pecas, 0) as pecas, coalesce(v.faturamento, 0) as faturamento,
+       coalesce(v.pecas_janela, 0) as pecas_janela, v.tabela_x_qtd, coalesce(e.estoque, 0) as estoque
+from r left join v using (referencia) left join e using (referencia)
+""").df().merge(ATTR, on="referencia", how="left")
+
+# ---------------------------------------------------------------------
+# Relatório 1: ranking de venda por produto
+# ---------------------------------------------------------------------
+r1 = ref.copy()
+r1["rank_faturamento"] = r1["faturamento"].rank(ascending=False, method="min").astype(int)
+r1["rank_quantidade"] = r1["pecas"].rank(ascending=False, method="min").astype(int)
+r1 = r1.sort_values(["rank_faturamento", "rank_quantidade"])
+cols = ["rank_faturamento", "rank_quantidade", "referencia", "produto", "linha",
+        "pecas", "faturamento", "estoque"]
+r1 = r1[cols].rename(columns={
+    "rank_faturamento": "Rank faturamento", "rank_quantidade": "Rank quantidade",
+    "referencia": "Referência", "produto": "Produto", "linha": "Linha",
+    "pecas": "Peças vendidas", "faturamento": "Faturamento líquido (R$)", "estoque": "Estoque atual"})
+f1 = {"Peças vendidas": "qtd", "Faturamento líquido (R$)": "R$", "Estoque atual": "qtd"}
+menos = r1.sort_values(["Faturamento líquido (R$)", "Peças vendidas"]).head(30)
+salvar("01_ranking_produtos.xlsx", [("Ranking", r1, f1), ("30 menos vendidos", menos, f1)])
+
+# ---------------------------------------------------------------------
+# Relatório 2: cobertura x vendas (consolidado por referência)
+# ---------------------------------------------------------------------
+r2 = ref.copy()
+r2["venda_media_dia"] = r2["pecas_janela"] / DIAS
+r2["cobertura"] = [cobertura(e, v) for e, v in zip(r2["estoque"], r2["pecas_janela"])]
+r2["classificacao"] = r2["cobertura"].map(classificar)
+r2 = r2.sort_values("cobertura", na_position="last")
+r2 = r2[["referencia", "produto", "linha", "estoque", "pecas_janela", "venda_media_dia",
+         "cobertura", "classificacao"]].rename(columns={
+    "referencia": "Referência", "produto": "Produto", "linha": "Linha", "estoque": "Estoque atual",
+    "pecas_janela": f"Peças vendidas ({DIAS} dias)", "venda_media_dia": "Venda média/dia",
+    "cobertura": "Cobertura (dias)", "classificacao": "Classificação"})
+resumo2 = (r2.groupby("Classificação").agg(Referências=("Referência", "count"),
+                                           Estoque=("Estoque atual", "sum"))
+           .reindex(["Baixa", "Adequada", "Excesso", "Sem venda"]).fillna(0).reset_index())
+salvar("02_cobertura.xlsx", [
+    ("Cobertura", r2, {"Estoque atual": "qtd", f"Peças vendidas ({DIAS} dias)": "qtd",
+                       "Venda média/dia": "dias", "Cobertura (dias)": "dias"}),
+    ("Resumo", resumo2, {"Referências": "qtd", "Estoque": "qtd"})])
+
+# ---------------------------------------------------------------------
+# Relatório 3: vendas por tamanho e linha
+# ---------------------------------------------------------------------
+r3 = con.sql("""
+select s.linha, s.tamanho, min(s.ordem_tamanho) as ordem, sum(f.quantidade) as pecas
+from fato_vendas f join sku s using (cod_produto) group by all
+""").df()
+r3["pct"] = r3["pecas"] / r3.groupby("linha")["pecas"].transform("sum")
+ordem_tam = r3.groupby("tamanho")["ordem"].min().sort_values().index.tolist()
+piv = (r3.pivot_table(index="linha", columns="tamanho", values="pct", aggfunc="sum")
+       .reindex(columns=ordem_tam).fillna(0))
+piv.insert(0, "Peças vendidas", r3.groupby("linha")["pecas"].sum())
+piv = piv.sort_values("Peças vendidas", ascending=False).reset_index().rename(columns={"linha": "Linha"})
+det = (r3.sort_values(["linha", "ordem"])[["linha", "tamanho", "pecas", "pct"]]
+       .rename(columns={"linha": "Linha", "tamanho": "Tamanho", "pecas": "Peças vendidas",
+                        "pct": "% na linha"}))
+salvar("03_vendas_tamanho_linha.xlsx", [
+    ("Grade % por linha", piv, {"Peças vendidas": "qtd", **{t: "pct" for t in ordem_tam}}),
+    ("Detalhe", det, {"Peças vendidas": "qtd", "% na linha": "pct"})])
+
+# ---------------------------------------------------------------------
+# Relatório 4: ameaças de ruptura (referência + tamanho), por loja e consolidado
+# ---------------------------------------------------------------------
+base4 = con.sql(f"""
+with chave as (
+    select distinct s.referencia, s.tamanho, s.ordem_tamanho, l.cnpj, l.loja
+    from sku s cross join dim_loja l
+), v as (
+    select s.referencia, s.tamanho, f.cnpj, sum(f.quantidade) as pecas_janela
+    from fato_vendas f join sku s using (cod_produto)
+    where f.data >= DATE '{INI}' group by all
+), e as (
+    select s.referencia, s.tamanho, e.cnpj, sum(greatest(e.estoque, 0)) as estoque
+    from fato_estoque e join sku s using (cod_produto) group by all
+)
+select c.referencia, c.tamanho, c.ordem_tamanho, c.cnpj, c.loja,
+       coalesce(e.estoque, 0) as estoque, coalesce(v.pecas_janela, 0) as pecas_janela
+from chave c left join v using (referencia, tamanho, cnpj) left join e using (referencia, tamanho, cnpj)
+""").df().merge(ATTR, on="referencia", how="left")
+base4["cobertura"] = [cobertura(e, v) for e, v in zip(base4["estoque"], base4["pecas_janela"])]
+
+# lojas com sobra da mesma referência + tamanho (cobertura > 45 dias ou estoque parado sem venda)
+sobra = base4[(base4["estoque"] > 0) &
+              (base4["cobertura"].isna() | (base4["cobertura"] > COB_EXCESSO))]
+sobra_txt = (sobra.sort_values("estoque", ascending=False)
+             .assign(txt=lambda d: d["loja"] + " (" + d["estoque"].astype(int).astype(str) + " pç)")
+             .groupby(["referencia", "tamanho"])["txt"].agg(", ".join).rename("lojas_com_sobra"))
+
+# só entra como ameaça quem vendeu na janela (produto que gira) e tem cobertura < 20 dias
+loja = base4[(base4["pecas_janela"] > 0) & (base4["cobertura"] < COB_BAIXA)].copy()
+loja = loja.join(sobra_txt, on=["referencia", "tamanho"])
+loja["lojas_com_sobra"] = loja["lojas_com_sobra"].fillna("—")
+loja["venda_media_dia"] = loja["pecas_janela"] / DIAS
+loja = loja.sort_values(["loja", "cobertura", "referencia", "ordem_tamanho"])
+renome4 = {"loja": "Loja", "referencia": "Referência", "produto": "Produto", "linha": "Linha",
+           "tamanho": "Tamanho", "estoque": "Estoque atual",
+           "pecas_janela": f"Peças vendidas ({DIAS} dias)", "venda_media_dia": "Venda média/dia",
+           "cobertura": "Cobertura (dias)", "lojas_com_sobra": "Lojas com sobra (transferência)"}
+loja = loja[list(renome4)].rename(columns=renome4)
+
+cons = (base4.groupby(["referencia", "tamanho", "ordem_tamanho", "produto", "linha"], dropna=False)
+        [["estoque", "pecas_janela"]].sum().reset_index())
+cons["cobertura"] = [cobertura(e, v) for e, v in zip(cons["estoque"], cons["pecas_janela"])]
+cons = cons[(cons["pecas_janela"] > 0) & (cons["cobertura"] < COB_BAIXA)].copy()
+cons["venda_media_dia"] = cons["pecas_janela"] / DIAS
+cons = cons.sort_values(["cobertura", "referencia", "ordem_tamanho"])
+cons = cons[[c for c in renome4 if c not in ("loja", "lojas_com_sobra")]].rename(columns=renome4)
+
+f4 = {"Estoque atual": "qtd", f"Peças vendidas ({DIAS} dias)": "qtd",
+      "Venda média/dia": "dias", "Cobertura (dias)": "dias"}
+salvar("04_ameacas_ruptura.xlsx", [("Por loja", loja, f4), ("Consolidado", cons, f4)])
+
+# ---------------------------------------------------------------------
+# Relatório 5: ranking por preço médio (com desconto sobre preço de tabela)
+# ---------------------------------------------------------------------
+r5 = ref[ref["pecas"] > 0].copy()
+r5["preco_medio"] = r5["faturamento"] / r5["pecas"]
+r5["preco_tabela"] = r5["tabela_x_qtd"] / r5["pecas"]
+r5["desconto"] = 1 - r5["preco_medio"] / r5["preco_tabela"]
+r5.loc[~(r5["preco_tabela"] > 0), ["preco_tabela", "desconto"]] = float("nan")
+r5 = r5.sort_values("preco_medio", ascending=False)
+r5.insert(0, "rank", range(1, len(r5) + 1))
+r5 = r5[["rank", "referencia", "produto", "linha", "pecas", "faturamento", "preco_medio",
+         "preco_tabela", "desconto"]].rename(columns={
+    "rank": "Rank", "referencia": "Referência", "produto": "Produto", "linha": "Linha",
+    "pecas": "Peças vendidas", "faturamento": "Faturamento líquido (R$)",
+    "preco_medio": "Preço médio vendido (R$)", "preco_tabela": "Preço médio de tabela (R$)",
+    "desconto": "Desconto médio"})
+salvar("05_valor_medio.xlsx", [("Ranking preço médio", r5, {
+    "Peças vendidas": "qtd", "Faturamento líquido (R$)": "R$", "Preço médio vendido (R$)": "R$",
+    "Preço médio de tabela (R$)": "R$", "Desconto médio": "pct"})])
+
+print("\nPronto.")

@@ -1,0 +1,44 @@
+desc_setor,desc_linha,categoria,subcategoria,revisar_cadastro
+ACESSORIOS,ACESSORIOS,Acessórios,Acessórios,N
+ACESSORIOS,CINTO,Acessórios,Cinto,N
+ACESSORIOS,SUTIA,Acessórios,Sutiã,S
+ACESSORIOS,BOLSA,Acessórios,Bolsa,N
+ACESSORIOS,BLUSA,Acessórios,Blusa,S
+ACESSORIOS,LENÇO,Acessórios,Lenço,N
+ACESSORIOS,BRINDE,Acessórios,Brinde,N
+ACESSORIOS,NECESSERIE,Acessórios,Nécessaire,N
+ACESSORIOS,CHAVEIRO,Acessórios,Chaveiro,N
+ACESSORIOS,HOME,Acessórios,Home,N
+BLUSA,BLUSA,Blusa,Blusa,N
+BLUSA,CAMISA,Blusa,Camisa,N
+BLUSA,REGATA,Blusa,Regata,N
+BLUSA,TOP,Blusa,Top,N
+BLUSA,SUTIA,Blusa,Sutiã,S
+BLUSA,BABY LOOK,Blusa,Baby look,N
+BLUSA,BATA,Blusa,Bata,N
+BLUSA,COLETE,Blusa,Colete,N
+BLUSA,CROPPED,Blusa,Cropped,N
+BLUSA,BODY,Blusa,Body,N
+CALCA,CALÇA,Calça,Calça,N
+CALÇADOS,CALÇADOS,Calçados,Calçados,N
+CONJUNTO,CONJUNTO,Conjunto,Conjunto,N
+JAQ/CAS/COL,CASACO,Jaquetas e casacos,Casaco,N
+JAQ/CAS/COL,BLAZER,Jaquetas e casacos,Blazer,N
+JAQ/CAS/COL,JAQUETA,Jaquetas e casacos,Jaqueta,N
+JAQ/CAS/COL,PARKA,Jaquetas e casacos,Parka,N
+JAQ/CAS/COL,PULL,Jaquetas e casacos,Pull,N
+JAQ/CAS/COL,CARDIGAN,Jaquetas e casacos,Cardigan,N
+JAQ/CAS/COL,TRENCH COAT,Jaquetas e casacos,Trench coat,N
+MACACAO,MACACAO,Macacão,Macacão,N
+PRAIA,TOP,Praia,Top,N
+SAIA,SAIA,Saia,Saia,N
+SHORT,SHORT/BERMUDAS,Short,Short/Bermuda,N
+SHORT,SHORT,Short,Short/Bermuda,N
+SHORT,BERMUDA,Short,Short/Bermuda,N
+UNDERWEAR,CALÇA,Underwear,Calça,S
+UNDERWEAR,BLUSA,Underwear,Blusa,S
+UNDERWEAR,SHORT,Underwear,Short,S
+UNDERWEAR,UNDERWEAR,Underwear,Underwear,N
+UNDERWEAR,CONJUNTO,Underwear,Conjunto,N
+VESTIDO,VESTIDO,Vestido,Vestido,N
+VESTIDO,SAIA,Vestido,Saia,S

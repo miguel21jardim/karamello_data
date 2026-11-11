@@ -1,0 +1,10 @@
+# Modelo de configuração. Copie para config.yaml e preencha a chave (config.yaml não é versionado).
+chave: "SUA-CHAVE-AQUI"
+grupo: ""                      # opcional: nome do grupo informado pela Linx
+url: "https://webapi.microvix.com.br/1.0/api/integracao"
+
+cnpjs:                         # só números, 14 dígitos
+  - "00000000000000"           # 1 - MATRIZ
+
+inicio_historico: "2026-01-01" # data anterior à entrada em produção, com folga
+pasta_dados: "data"

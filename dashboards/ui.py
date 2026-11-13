@@ -25,6 +25,14 @@ def inteiro(v):
     return f"{v:,.0f}".replace(",", ".")
 
 
+def abreviado(v, prefixo=""):
+    """Número resumido em português: 10345 -> '10,3 mil', 2500000 -> '2,5 mi'."""
+    for limite, sufixo in ((1e9, " bi"), (1e6, " mi"), (1e3, " mil")):
+        if abs(v) >= limite:
+            return f"{prefixo}{v / limite:.1f}".replace(".", ",") + sufixo
+    return f"{prefixo}{v:.0f}"
+
+
 def pct(v):
     return "-" if v is None else f"{v:.1%}".replace(".", ",")
 
@@ -69,10 +77,14 @@ def tabela(df, colunas, **kw):
     return st.dataframe(df[colunas], column_config=cfg, hide_index=True, width="stretch", **kw)
 
 
-def barras_h(df, x, y, titulo, cor=COR_VENDA, formato=",.0f"):
-    """Barras horizontais com o maior no topo."""
+def barras_h(df, x, y, titulo, cor=COR_VENDA, formato=",.0f", rotulo=None):
+    """Barras horizontais com o maior no topo. `rotulo`: função valor -> texto exibido ao lado de cada barra."""
+    texto = df[x].map(rotulo) if rotulo else None
     fig = px.bar(df, x=x, y=y, orientation="h", title=titulo, labels=ROTULOS,
-                 color_discrete_sequence=[cor])
+                 color_discrete_sequence=[cor], text=texto)
+    if rotulo:
+        fig.update_traces(textposition="outside", cliponaxis=False)
+        fig.update_xaxes(range=[0, df[x].max() * 1.15])
     fig.update_layout(yaxis={"categoryorder": "total ascending", "title": None}, xaxis_title=None,
                       height=max(320, 26 * len(df) + 80), margin={"l": 10, "r": 10, "t": 50, "b": 10},
                       separators=",.", bargap=0.25)

@@ -11,7 +11,13 @@ ui.kpis(vendas, estoque)
 rank = dados.resumo(vendas, estoque, ["referencia", "produto", "categoria", "subcategoria"])
 rank = rank[(rank["pecas"] != 0) | (rank["faturamento"] != 0)]
 
-st.plotly_chart(ui.barras_h(rank.head(15), "faturamento", "produto", "Top 15 por faturamento (R$)"),
+metrica = st.radio("Ordenar top 15 por", ["Faturamento", "Peças vendidas"], horizontal=True,
+                   key="top15_metrica")
+if metrica == "Faturamento":
+    col, titulo, rotulo = "faturamento", "Top 15 por faturamento (R$)", lambda v: ui.abreviado(v, "R$ ")
+else:
+    col, titulo, rotulo = "pecas", "Top 15 por peças vendidas", ui.abreviado
+st.plotly_chart(ui.barras_h(rank.nlargest(15, col), col, "produto", titulo, rotulo=rotulo),
                 width="stretch")
 
 st.subheader("Ranking por referência")

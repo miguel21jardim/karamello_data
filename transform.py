@@ -1,4 +1,5 @@
-"""Camada curated: raw (Parquet da API) -> fato_vendas, dim_produto e dim_loja para o Power BI.
+"""Camada curated: raw (Parquet da API) -> fato_vendas, fato_entradas, fato_estoque, dim_produto e
+dim_loja para o Power BI.
 
 Reconstrói tudo a cada execução (o volume é pequeno). Rodar depois do extract.py:
     python transform.py
@@ -82,6 +83,41 @@ from base
 where (op = 'S' and tipo in ('', 'S', 'V')) or op = 'DS'
 """)
 
+# ---------- 3b. Fato de entradas no estoque (grão: item do documento) ----------
+# Toda operação E não cancelada/excluída: compra, balanço/ajuste (tipo J), transferência (T, D) e troca.
+# Origem "Implantação" = primeiro "Balanço do item" de cada loja (saldo inicial ao entrar no Microvix);
+# nesses casos a data não é a chegada real do produto, e sim a data em que o sistema começou.
+con.sql("""
+create table fato_entradas as
+with base as (
+    select *,
+           cast(try_cast(data_documento as timestamp) as date) as dt,
+           coalesce(trim(tipo_transacao), '')                  as tipo,
+           trim(natureza_operacao)                             as nat,
+           trim(obs)                                           as obs_t
+    from mov
+    where trim(cancelado) = 'N' and trim(excluido) = 'N' and trim(operacao) = 'E'
+), impl as (
+    select _cnpj_consulta, min(dt) as dt_impl
+    from base where tipo = 'J' and obs_t = 'Balanço do item' group by all
+)
+select
+    b._cnpj_consulta                                       as cnpj,
+    try_cast(b.transacao as bigint)                        as transacao,
+    b.identificador                                        as documento_id,
+    b.dt                                                   as data,
+    try_cast(b.cod_produto as bigint)                      as cod_produto,
+    try_cast(b.quantidade as double)                       as quantidade,
+    case when b.tipo = 'J' and b.obs_t = 'Balanço do item' and b.dt = i.dt_impl then 'Implantação'
+         when b.tipo in ('T', 'D')                          then 'Transferência'
+         when b.tipo = 'J'                                  then 'Ajuste/balanço'
+         when b.nat ilike '%COMPRA%'                        then 'Compra'
+         else 'Outras (troca etc.)' end                    as origem,
+    b.nat                                                  as natureza_operacao,
+    b.obs_t                                                as obs
+from base b left join impl i using (_cnpj_consulta)
+""")
+
 # ---------- 4. Dimensões ----------
 con.sql("""
 create table dim_produto as
@@ -126,7 +162,7 @@ select
 from est
 """)
 
-for tabela in ["fato_vendas", "fato_estoque", "dim_produto", "dim_loja"]:
+for tabela in ["fato_vendas", "fato_entradas", "fato_estoque", "dim_produto", "dim_loja"]:
     con.sql(f"copy {tabela} to '{OUT / tabela}.parquet' (format parquet)")
     n = con.sql(f"select count(*) from {tabela}").fetchall()[0][0]
     print(f"{tabela}: {n} linhas -> {OUT / tabela}.parquet")

@@ -61,8 +61,11 @@ select "Referência"                as referencia,
        "Peças vendidas (30 dias)"  as pecas_vendidas_30d,
        "Venda média/dia"           as venda_media_dia,
        "Cobertura (dias)"          as cobertura_dias,
-       "Classificação"             as classificacao
-from read_xlsx('data/gold/02_cobertura.xlsx', sheet = 'Cobertura', range = 'A3:H')
+       "Classificação"             as classificacao,
+       "Data de entrada no estoque" as data_entrada_estoque,
+       "Data da última venda"      as data_ultima_venda,
+       "Dias em estoque"           as dias_em_estoque
+from read_xlsx('data/gold/02_cobertura.xlsx', sheet = 'Cobertura', range = 'A3:K')
 where "Referência" is not null;
 
 create or replace view gold_cobertura_resumo as

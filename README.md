@@ -42,6 +42,10 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
   Ficam de fora transferências, ajustes, reservas e documentos cancelados ou excluídos.
 - **Cobertura (dias)** = estoque atual ÷ venda média diária dos últimos 30 dias.
   Baixa: menos de 20 dias · Adequada: de 20 a 45 · Excesso: mais de 45.
+- **Data de entrada no estoque** = primeira entrada da referência em qualquer loja (`fato_entradas`, operação `E`).
+  **Dias em estoque** = data de referência do relatório − data de entrada. Quando a primeira entrada é o saldo
+  da implantação do Microvix (primeiro "Balanço do item" de cada loja), a célula fica destacada em amarelo.
+- **Data da última venda** = última data com venda da referência (`fato_vendas`).
 - **Ameaça de ruptura** = referência + tamanho com cobertura abaixo de 20 dias, por loja e no consolidado.
 - **Coleção atual** = maior `id_colecao` entre as coleções que venderam nos últimos 30 dias (dá para forçar com `--colecao`).
 

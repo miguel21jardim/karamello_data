@@ -30,6 +30,7 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 | `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda/devolução, de-paras de `ref/` e checagens (vendas por mês e por loja, pendências de cadastro). |
 | `gold.py` | Relatórios de estoque da coleção atual: ranking de produtos, cobertura, vendas por tamanho/linha, ameaças de ruptura e valor médio. |
 | `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio. |
+| `estoque_historico.py` | Histórico de estoque: livro-razão de movimentações, saldo diário reconstruído, validação contra o Microvix e ciclo de vida dos produtos. Lógica em `estoque/`, regras e limiares em `estoque/config.py`. Detalhes na seção [Histórico de estoque e ciclo de vida](#histórico-de-estoque-e-ciclo-de-vida). |
 | `dashboards/` | Dashboard de performance de produto (Streamlit): produtos, tamanhos, categorias e cores. Abrir com `dashboardsbrir_dashboard.bat`. Detalhes em `dashboards/README.md`. |
 | `check.py` | Conferência rápida da camada raw (usada para validar as regras de venda). |
 | `conferir_referencia.py` | Diagnóstico de estoque de uma referência por variação e loja. Uso: `python conferir_referencia.py 012127` |
@@ -48,6 +49,74 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 - **Data da última venda** = última data com venda da referência (`fato_vendas`).
 - **Ameaça de ruptura** = referência + tamanho com cobertura abaixo de 20 dias, por loja e no consolidado.
 - **Coleção atual** = maior `id_colecao` entre as coleções que venderam nos últimos 30 dias (dá para forçar com `--colecao`).
+
+## Histórico de estoque e ciclo de vida
+
+O Microvix só entrega o saldo **atual**. O `estoque_historico.py` reconstrói o saldo de cada dia somando as
+movimentações do `LinxMovimento` e, a partir dele, calcula métricas de ciclo de vida dos produtos.
+
+```bash
+python estoque_historico.py                       # coleção atual (mesma detecção do gold.py)
+python estoque_historico.py --colecao "VERAO 26"  # força uma coleção
+python estoque_historico.py --todas-colecoes      # todas as coleções
+python estoque_historico.py --por-deposito        # grava também o saldo diário por depósito
+python -m unittest discover -s tests -v           # testes das regras (dados sintéticos)
+```
+
+Também roda como etapa `estoque` do `run_pipeline.py` (`run_pipeline.bat --so estoque`). Reprocessa tudo a
+cada execução (leva uns 20 segundos).
+
+| Saída | O que é |
+|---|---|
+| `data/curated/fato_movimento_estoque.parquet` | Livro-razão: um item movimentado por linha, com `categoria_movimento` e `quantidade_com_sinal` |
+| `data/curated/fato_saldo_diario.parquet` | Dia x CNPJ x SKU: saldo de abertura e fechamento, entradas, saídas, vendas brutas/líquidas, devoluções, trocas, compras, transferências e ajustes |
+| `data/gold/validacao_saldo_estoque.xlsx` | Saldo reconstruído x saldo do Microvix, hipóteses das divergências, saldos negativos, transferências sem par, balanços, vendas x `fato_vendas` |
+| `data/gold/ciclo_vida_produto.xlsx` | Modelo (referência) consolidado, com abas de dicionário e parâmetros |
+| `data/gold/ciclo_vida_produto_loja.xlsx` / `ciclo_vida_sku.xlsx` | Modelo x loja / SKU x loja |
+| `data/gold/evolucao_estoque_semanal.xlsx` (e `_loja`) | Curva de vida: modelo x semana com saldo médio, entradas, vendas líquidas e cobertura |
+| `data/gold/dicionario_ciclo_vida.xlsx` | Definição de cada coluna |
+| `data/gold/parquet/*.parquet` | As mesmas tabelas em Parquet, para o Power BI |
+
+As planilhas novas têm o cabeçalho na linha 1 (sem título acima), para o Power BI ler sem ajuste.
+
+**Regras do livro-razão** (todas em `estoque/config.py`):
+
+- Saem cancelados e excluídos (estado atual do registro, depois do upsert pelo `timestamp`).
+- Sinal: `E` +, `S` −, `DE` −, `DS` +. `N` (neutro) só mexe no saldo se a natureza tiver `baixar_estoque`;
+  `C` (nota substitutiva) é ignorada. Reserva (`tipo_transacao` R) não mexe no saldo.
+- Categorias: venda, devolucao_cliente, troca_cliente, compra, transferencia_entrada/saida,
+  transferencia_deposito, ajuste, devolucao_fornecedor, reserva, nota_substitutiva, neutro, outros.
+- **Vendas líquidas = vendas − devoluções (DS)**. Trocas (entrada com natureza TROCA NACIONAL) somam no saldo
+  mas **não** abatem das vendas, como nos relatórios atuais. A validação confere que as vendas líquidas do
+  livro-razão batem peça a peça com a `fato_vendas`.
+- Compras entram no saldo na `data_lancamento`; o resto usa `data_documento`. Nas compras, a
+  `data_documento` é a emissão da NF do fornecedor; em metade das compras ela vem antes do lançamento, quase sempre de 1 a 8 semanas (até 147 dias).
+- O saldo é por CNPJ (depósitos somados), **sem** o depósito "2 - Devolvidos (com defeito)": o saldo do
+  Microvix também não o conta, então mandar uma peça para lá é saída do saldo.
+- O saldo começa em zero na primeira movimentação. O estoque anterior ao Microvix entra pelo primeiro
+  "Balanço do item" de cada loja (implantação, 30/06/2026; 06/07 na Matriz).
+
+**Validação** (13/11/2026): 99,8% dos SKU x loja com saldo batem com o Microvix (8 divergências, 9 peças
+em 5.764). As que sobram são reservas B2C em aberto (o Microvix desconta, a reconstrução não), um lançamento
+compensado entre Bangu e Méier e casos isolados da Matriz. Os ~277 SKU x loja com saldo negativo hoje são
+negativos também no Microvix. Os negativos temporários vêm de vendas sem estoque no sistema, corrigidas pelo
+balanço de 09/09. Há transferências enviadas há mais de 7 dias sem entrada no destino (quase todas para a
+Matriz), listadas na aba "Transferências sem par". Se a acurácia cair abaixo de 95%, o script para antes do
+ciclo de vida (código de saída 3; `--forcar` ignora).
+
+**Ciclo de vida.** Modelo = referência. Escopo padrão: coleção atual. Cobertura = saldo / venda média diária
+dos últimos 30 dias (faixas do `gold.py`: baixa < 20, adequada 20–45, excesso > 45). Classificação, na
+ordem: `novo` (menos de 7 dias e sem venda) · `sem_venda` · `parado` (saldo > 0 e sem venda há mais de
+**30 dias**) · `esgotou_rapido` (esgotou em até **30 dias** da primeira entrada) · `lento` (cobertura > 45) ·
+`saudavel`. Os dois limites de 30 dias acompanham a janela da venda média: um item que esgota antes de 30
+dias vendeu mais rápido que a cobertura ideal (~40 dias), e um item sem venda há 30 dias tem a venda média
+zerada (a cobertura fica infinita). No consolidado, transferência entre lojas não conta como entrada. Quando
+a primeira entrada é a implantação ou um ajuste, `entrada_na_implantacao` = Sim: a data real de compra é
+desconhecida e idade/tempo parado são um mínimo.
+
+**Pontos em aberto:** `LinxNaturezaOperacao` (campo `baixar_estoque`) e `LinxProdutosInventario` não são
+extraídas. Hoje não existe `N` nem `C` nos dados, então o `baixar_estoque` não muda nada. Como inventário, a
+validação usa os balanços do próprio Microvix (aba "Balanços").
 
 ## Tabelas de referência (`ref/`)
 
@@ -69,13 +138,13 @@ copy config.example.yaml config.yaml    # depois preencha a chave e os CNPJs
 Rotina de atualização (tudo de uma vez, com log em `logs/`):
 
 ```bash
-run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio
+run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio -> estoque
 run_pipeline.bat --a-partir transform  # retoma a partir de uma etapa
 run_pipeline.bat --so gold             # roda só uma etapa
 ```
 
 O `run_pipeline.py` interrompe tudo se `extract` ou `transform` falhar. `gold` e `relatorio` rodam
-independentes um do outro. Uma trava (`data/pipeline.lock`) impede duas execuções ao mesmo tempo, e logs
+independentes uns dos outros (`estoque` também). Uma trava (`data/pipeline.lock`) impede duas execuções ao mesmo tempo, e logs
 com mais de 30 dias são apagados. Código de saída: `0` ok, `1` alguma etapa falhou, `2` já estava rodando.
 Se der `PermissionError`, quase sempre é uma planilha de saída aberta no Excel.
 

@@ -8,3 +8,7 @@ cnpjs:                         # só números, 14 dígitos
 
 inicio_historico: "2026-01-01" # data anterior à entrada em produção, com folga
 pasta_dados: "data"
+
+# opcional: caminho do LibreOffice para os PDFs (relatorios_pdf.yaml). Sem isso, procura no PATH
+# e em C:\Program Files\LibreOffice\program\soffice.exe
+# soffice: 'C:\Program Files\LibreOffice\program\soffice.exe'   # use aspas simples

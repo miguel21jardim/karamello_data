@@ -15,6 +15,9 @@ Regras (requerimento validado com o cliente):
     - Escopo: só produtos da coleção atual (inclui as básicas).
     - Produto = referência (agrupa cores e tamanhos). Categoria = linha (desc_linha).
     - Vendas líquidas: devoluções já entram negativas na fato_vendas.
+    - Ranking (01): mensal, só o mês corrente da data de referência (dia 1 até o último dia com
+      venda; vira o mês sozinho), top 20 referências por peças vendidas (empate: faturamento,
+      depois referência). Estoque atual = posição de hoje.
     - Cobertura (dias) = estoque atual / venda média diária dos últimos 30 dias.
       Baixa < 20 dias · Adequada 20 a 45 · Excesso > 45 (ideal ~40).
       O relatório de cobertura lista só referências com estoque atual > 0 (as sem estoque que
@@ -36,6 +39,7 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from regras_cobertura import somente_com_estoque
+from regras_ranking import TOP_N, periodo_mes, rotulo_mes, top_mensal
 
 RAW = Path("data/raw")
 CUR = Path("data/curated")
@@ -232,21 +236,25 @@ from r left join v using (referencia) left join e using (referencia) left join p
 """).df().merge(ATTR, on="referencia", how="left")
 
 # ---------------------------------------------------------------------
-# Relatório 1: ranking de venda por produto
+# Relatório 1: ranking mensal (top 20 por quantidade) da coleção atual
 # ---------------------------------------------------------------------
-r1 = ref.copy()
-r1["rank_faturamento"] = r1["faturamento"].rank(ascending=False, method="min").astype(int)
-r1["rank_quantidade"] = r1["pecas"].rank(ascending=False, method="min").astype(int)
-r1 = r1.sort_values(["rank_faturamento", "rank_quantidade"])
-cols = ["rank_faturamento", "rank_quantidade", "referencia", "produto", "linha",
-        "pecas", "faturamento", "estoque"]
-r1 = r1[cols].rename(columns={
-    "rank_faturamento": "Rank faturamento", "rank_quantidade": "Rank quantidade",
-    "referencia": "Referência", "produto": "Produto", "linha": "Linha",
-    "pecas": "Peças vendidas", "faturamento": "Faturamento líquido (R$)", "estoque": "Estoque atual"})
+MES_INI, MES_FIM = periodo_mes(DATA_REF)
+vendas_mes = con.sql(f"""
+select s.referencia, sum(f.quantidade) as pecas_mes, sum(f.valor_liquido) as faturamento_mes
+from fato_vendas f join sku s using (cod_produto)
+where f.data between DATE '{MES_INI}' and DATE '{MES_FIM}'
+group by all
+""").df()
+r1 = top_mensal(ref.merge(vendas_mes, on="referencia", how="inner"),
+                pecas="pecas_mes", faturamento="faturamento_mes")
+r1 = r1[["rank", "referencia", "produto", "linha", "pecas_mes", "faturamento_mes", "estoque"]].rename(columns={
+    "rank": "Rank", "referencia": "Referência", "produto": "Produto", "linha": "Linha",
+    "pecas_mes": "Peças vendidas", "faturamento_mes": "Faturamento líquido (R$)", "estoque": "Estoque atual"})
 f1 = {"Peças vendidas": "qtd", "Faturamento líquido (R$)": "R$", "Estoque atual": "qtd"}
-menos = r1.sort_values(["Faturamento líquido (R$)", "Peças vendidas"]).head(30)
-salvar("01_ranking_produtos.xlsx", [("Ranking", r1, f1), ("30 menos vendidos", menos, f1)])
+NOTA1 = (f"Coleção {COLECAO} · top {TOP_N} por peças vendidas em {rotulo_mes(MES_INI)} "
+         f"({MES_INI:%d/%m} a {MES_FIM:%d/%m/%Y}) · estoque atual · gerado em "
+         f"{dt.datetime.now():%d/%m/%Y %H:%M}")
+salvar("01_ranking_produtos.xlsx", [("Ranking", r1, f1)], nota=NOTA1)
 
 # ---------------------------------------------------------------------
 # Relatório 2: cobertura x vendas (consolidado por referência)

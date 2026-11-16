@@ -1,4 +1,4 @@
-"""PDF opcional dos relatórios Excel da camada gold (MVP: só o de cobertura de estoque).
+"""PDF opcional dos relatórios Excel da camada gold (ranking mensal e cobertura de estoque).
 
 Lê o XLSX já gerado em data/gold, prepara uma CÓPIA temporária para impressão (só as abas
 configuradas, filtros, A4 paisagem, larguras, bordas, cabeçalho/rodapé) e converte com o
@@ -9,7 +9,7 @@ O caminho do LibreOffice pode ser informado na chave "soffice" do config.yaml lo
 
 Uso:
     python pdf_relatorios.py                 # gera os relatórios ativos na configuração
-    python pdf_relatorios.py --so cobertura  # só um relatório (precisa estar ativo)
+    python pdf_relatorios.py --so ranking    # só um relatório (precisa estar ativo)
     python run_pipeline.py --so pdf          # mesma coisa, pelo orquestrador
 
 Saída: data/gold/pdf/<nome_pdf>_AAAA-MM-DD.pdf (sobrescreve no mesmo dia).

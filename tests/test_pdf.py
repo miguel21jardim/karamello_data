@@ -1,4 +1,5 @@
-"""Testes do PDF opcional dos relatórios (pdf_relatorios.py) e do filtro de estoque da cobertura.
+"""Testes do PDF opcional dos relatórios (pdf_relatorios.py), do filtro de estoque da cobertura
+e do top 20 mensal do ranking.
 
 Rodar da raiz do repositório:
     python -m unittest discover -s tests -v
@@ -21,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pdf_relatorios as P  # noqa: E402
 from regras_cobertura import somente_com_estoque  # noqa: E402
+from regras_ranking import periodo_mes, rotulo_mes, top_mensal  # noqa: E402
 
 CAB = ["Referência", "Produto", "Linha", "Estoque atual", "Peças vendidas (30 dias)", "Venda média/dia",
        "Cobertura (dias)", "Classificação", "Data de entrada no estoque", "Data da última venda",
@@ -49,6 +51,24 @@ def xlsx_cobertura(caminho: Path, estoques=(0, 5, -2, 1, 0, 12)) -> Path:
     ws.auto_filter.ref = f"A3:K{3 + len(estoques)}"
     resumo = wb.create_sheet("Resumo")
     resumo.append(["Classificação", "Referências"])
+    wb.save(caminho)
+    return caminho
+
+
+CAB_RANKING = ["Rank", "Referência", "Produto", "Linha", "Peças vendidas", "Faturamento líquido (R$)",
+               "Estoque atual"]
+
+
+def xlsx_ranking(caminho: Path, n: int = 20) -> Path:
+    """XLSX no layout do relatório 1 do gold.py: nota na linha 1, linha 2 vazia, cabeçalho na 3."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Ranking"
+    ws["A1"] = "Coleção TESTE · top 20 por peças vendidas em novembro/2026 (01/11 a 15/11/2026)"
+    for j, c in enumerate(CAB_RANKING, start=1):
+        ws.cell(3, j, c)
+    for i in range(1, n + 1):
+        ws.append([i, f"REF{i}", f"PRODUTO {i}", "CAMISA", 100 - i, 1000.0 - i, 5])
     wb.save(caminho)
     return caminho
 
@@ -90,6 +110,17 @@ class TestConfig(TmpTestCase):
         cfg = P.carregar_config(P.CONFIG_PDF)
         self.assertFalse(cfg["ativo"])
         self.assertIn("cobertura", cfg["relatorios"])
+        self.assertIn("ranking", cfg["relatorios"])
+
+    def test_ranking_no_repositorio(self):
+        r = P.carregar_config(P.CONFIG_PDF)["relatorios"]["ranking"]
+        self.assertTrue(r["ativo"])
+        self.assertEqual(r["arquivo"], "01_ranking_produtos.xlsx")
+        self.assertEqual(r["abas"], ["Ranking"])
+        self.assertEqual(r["nome_pdf"], "ranking_produtos")
+        self.assertEqual(r["filtros"], [])
+        # toda coluna do gold.py tem largura configurada (sem aviso de largura automática)
+        self.assertEqual(set(r["colunas"]), set(CAB_RANKING))
 
     def test_chave_geral_desligada_ignora_relatorios(self):
         arq = self.tmp / "c.yaml"
@@ -308,6 +339,13 @@ class TestGeracaoMock(TmpTestCase):
                          ["cobertura_estoque_2026-11-16.pdf", "cobertura_estoque_2026-11-17.pdf"])
         self.assertEqual(sha(origem), h)
 
+    def test_converte_ranking_de_verdade(self):
+        xlsx_ranking(self.tmp / "01_ranking_produtos.xlsx")
+        cfg = P.carregar_config(P.CONFIG_PDF)["relatorios"]["ranking"]
+        pdf = P.gerar_relatorio("ranking", cfg, self.tmp / "pdf", None, AGORA, self.tmp)
+        self.assertEqual(pdf.name, "ranking_produtos_2026-11-16.pdf")
+        self.assertEqual(pdf.read_bytes()[:4], b"%PDF")
+
     def test_origem_inexistente(self):
         with self.assertRaisesRegex(P.ErroPDF, "não encontrado"):
             P.gerar_relatorio("cobertura", cfg_cobertura(), self.tmp / "pdf", Path("soffice"), AGORA, self.tmp)
@@ -362,6 +400,41 @@ class TestFiltroGold(unittest.TestCase):
         self.assertEqual(out["estoque"].tolist(), [3, 1])
         self.assertEqual(out["impl"].tolist(), [False, True])     # destaque segue a mesma linha
         self.assertEqual(out.index.tolist(), [0, 1])               # índice refeito (alinhamento por posição)
+
+
+class TestRankingGold(unittest.TestCase):
+    def test_periodo_e_rotulo(self):
+        self.assertEqual(periodo_mes(dt.date(2026, 11, 15)), (dt.date(2026, 11, 1), dt.date(2026, 11, 15)))
+        self.assertEqual(periodo_mes(dt.date(2026, 12, 1)), (dt.date(2026, 12, 1), dt.date(2026, 12, 1)))
+        self.assertEqual(rotulo_mes(dt.date(2026, 3, 9)), "março/2026")
+
+    def test_top_n_por_quantidade(self):
+        df = pd.DataFrame({"referencia": [f"R{i:02d}" for i in range(30)],
+                           "pecas": list(range(30)), "faturamento": [1.0] * 30})
+        out = top_mensal(df)
+        self.assertEqual(len(out), 20)
+        self.assertEqual(out["rank"].tolist(), list(range(1, 21)))
+        self.assertEqual(out["pecas"].tolist(), list(range(29, 9, -1)))
+
+    def test_empate_e_sem_venda(self):
+        df = pd.DataFrame({"referencia": ["B", "A", "C", "D", "E"],
+                           "pecas": [5, 5, 5, 0, -1], "faturamento": [10.0, 10.0, 50.0, 0.0, -5.0]})
+        out = top_mensal(df, n=2)
+        self.assertEqual(out["referencia"].tolist(), ["C", "A"])      # faturamento, depois referência
+        self.assertEqual(top_mensal(df)["referencia"].tolist(), ["C", "A", "B"])   # zero/negativo saem
+
+
+class TestLayoutRanking(TmpTestCase):
+    def test_ranking_sem_avisos(self):
+        origem = xlsx_ranking(self.tmp / "01_ranking_produtos.xlsx")
+        cfg = P.carregar_config(P.CONFIG_PDF)["relatorios"]["ranking"]
+        avisos = []
+        n = P.preparar_copia(origem, self.tmp / "copia.xlsx", cfg, AGORA, avisos)
+        self.assertEqual(n, 20)
+        self.assertEqual(avisos, [])
+        ws = load_workbook(self.tmp / "copia.xlsx")["Ranking"]
+        self.assertEqual(ws.print_title_rows, "$1:$3")
+        self.assertEqual(ws.cell(4, 1).alignment.horizontal, "center")
 
 
 def _soffice_ou_none():

@@ -16,7 +16,7 @@ os números novos, sem rodar o setup de novo. Só é preciso rodar o setup quand
 
 Views disponíveis:
 - **curated:** `lojas`, `produtos`, `estoque` (saldo atual por produto × loja) e `vendas`.
-- **gold:** `gold_ranking_produtos`, `gold_menos_vendidos`, `gold_cobertura`, `gold_cobertura_resumo`,
+- **gold:** `gold_ranking_produtos` (top 20 do mês), `gold_cobertura`, `gold_cobertura_resumo`,
   `gold_grade_linha`, `gold_grade_detalhe`, `gold_ruptura_loja`, `gold_ruptura_consolidado` e `gold_valor_medio`.
   O gold é Excel. Cada aba é lida a partir da linha 3 (o cabeçalho), então uma mudança de layout no `gold.py`
   quebra a view correspondente, e o `setup.py` acusa o erro.

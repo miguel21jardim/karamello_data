@@ -28,9 +28,9 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 | `client.py` | Cliente mínimo da WebApi Microvix: monta o XML, faz a chamada e converte o retorno em DataFrame. |
 | `extract.py` | Extração para a camada raw. Etapas: `lojas`, `produtos`, `movimento`, `estoque` ou `tudo`. A primeira carga de movimento vai mês a mês; depois é incremental pelo `timestamp`, guardado em `data/state.json`. |
 | `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda/devolução, de-paras de `ref/` e checagens (vendas por mês e por loja, pendências de cadastro). |
-| `gold.py` | Relatórios de estoque da coleção atual: ranking de produtos, cobertura, vendas por tamanho/linha, ameaças de ruptura e valor médio. |
+| `gold.py` | Relatórios de estoque da coleção atual: ranking mensal de produtos (top 20), cobertura, vendas por tamanho/linha, ameaças de ruptura e valor médio. |
 | `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio. |
-| `pdf_relatorios.py` | PDF opcional do relatório de cobertura para imprimir e mandar por WhatsApp (LibreOffice headless). Desligado por padrão; ver [PDF dos relatórios](#pdf-dos-relatórios-opcional). |
+| `pdf_relatorios.py` | PDF opcional dos relatórios de ranking e de cobertura para imprimir e mandar por WhatsApp (LibreOffice headless). Desligado por padrão; ver [PDF dos relatórios](#pdf-dos-relatórios-opcional). |
 | `estoque_historico.py` | Histórico de estoque: livro-razão de movimentações, saldo diário reconstruído, validação contra o Microvix e ciclo de vida dos produtos. Lógica em `estoque/`, regras e limiares em `estoque/config.py`. Detalhes na seção [Histórico de estoque e ciclo de vida](#histórico-de-estoque-e-ciclo-de-vida). |
 | `dashboards/` | Dashboard de performance de produto (Streamlit): produtos, tamanhos, categorias e cores. Abrir com `dashboardsbrir_dashboard.bat`. Detalhes em `dashboards/README.md`. |
 | `check.py` | Conferência rápida da camada raw (usada para validar as regras de venda). |
@@ -42,6 +42,9 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 
 - **Venda** = operação `S` com `tipo_transacao` vazio, `S` ou `V`. **Devolução** = operação `DS`, que entra com valor negativo.
   Ficam de fora transferências, ajustes, reservas e documentos cancelados ou excluídos.
+- **Ranking de produtos** (`01_ranking_produtos.xlsx`) = top 20 referências da coleção atual por peças vendidas
+  no **mês corrente** (dia 1 até o último dia com venda; muda de mês sozinho). Empate: maior faturamento,
+  depois referência. Estoque atual = posição de hoje.
 - **Cobertura (dias)** = estoque atual ÷ venda média diária dos últimos 30 dias.
   Baixa: menos de 20 dias · Adequada: de 20 a 45 · Excesso: mais de 45.
   O relatório de cobertura (`02_cobertura.xlsx`, abas Cobertura e Resumo) lista só referências com
@@ -153,19 +156,25 @@ Se der `PermissionError`, quase sempre é uma planilha de saída aberta no Excel
 
 ### PDF dos relatórios (opcional)
 
-Gera `data/gold/pdf/cobertura_estoque_AAAA-MM-DD.pdf` a partir da aba `Cobertura` de
-`data/gold/02_cobertura.xlsx`, em A4 paisagem, com cabeçalho da tabela e legenda repetidos em toda página,
+Gera, em `data/gold/pdf/`:
+
+- `ranking_produtos_AAAA-MM-DD.pdf`: aba `Ranking` de `data/gold/01_ranking_produtos.xlsx` (top 20 do mês);
+- `cobertura_estoque_AAAA-MM-DD.pdf`: aba `Cobertura` de `data/gold/02_cobertura.xlsx`.
+
+Todos em A4 paisagem, com cabeçalho da tabela e nota/legenda repetidos em toda página,
 bordas finas e "Página X de Y". Rodar de novo no mesmo dia sobrescreve. O XLSX original não é alterado:
 o layout é aplicado numa cópia temporária.
 
 - **Pré-requisito:** LibreOffice instalado. O script procura o `soffice.exe` na chave `soffice` do
   `config.yaml` (opcional), depois no `PATH` e em `C:\Program Files\LibreOffice\program\`.
 - **Ligar:** em `relatorios_pdf.yaml` (versionado), troque `ativo: false` por `ativo: true`. Larguras de
-  coluna, filtros (padrão: só estoque atual > 0), bordas e título ficam no mesmo arquivo.
+  coluna, filtros (cobertura: só estoque atual > 0), bordas e título ficam no mesmo arquivo, um bloco por
+  relatório (cada um com seu `ativo`).
 - **Rodar:** a etapa `pdf` roda no fim do pipeline (desligada, termina sem fazer nada). Avulso:
 
 ```bash
 run_pipeline.bat --so pdf              # depois de o gold já ter rodado
+python pdf_relatorios.py --so ranking
 python pdf_relatorios.py --so cobertura
 ```
 

@@ -30,6 +30,7 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 | `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda/devolução, de-paras de `ref/` e checagens (vendas por mês e por loja, pendências de cadastro). |
 | `gold.py` | Relatórios de estoque da coleção atual: ranking de produtos, cobertura, vendas por tamanho/linha, ameaças de ruptura e valor médio. |
 | `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio. |
+| `pdf_relatorios.py` | PDF opcional do relatório de cobertura para imprimir e mandar por WhatsApp (LibreOffice headless). Desligado por padrão; ver [PDF dos relatórios](#pdf-dos-relatórios-opcional). |
 | `estoque_historico.py` | Histórico de estoque: livro-razão de movimentações, saldo diário reconstruído, validação contra o Microvix e ciclo de vida dos produtos. Lógica em `estoque/`, regras e limiares em `estoque/config.py`. Detalhes na seção [Histórico de estoque e ciclo de vida](#histórico-de-estoque-e-ciclo-de-vida). |
 | `dashboards/` | Dashboard de performance de produto (Streamlit): produtos, tamanhos, categorias e cores. Abrir com `dashboardsbrir_dashboard.bat`. Detalhes em `dashboards/README.md`. |
 | `check.py` | Conferência rápida da camada raw (usada para validar as regras de venda). |
@@ -43,6 +44,8 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
   Ficam de fora transferências, ajustes, reservas e documentos cancelados ou excluídos.
 - **Cobertura (dias)** = estoque atual ÷ venda média diária dos últimos 30 dias.
   Baixa: menos de 20 dias · Adequada: de 20 a 45 · Excesso: mais de 45.
+  O relatório de cobertura (`02_cobertura.xlsx`, abas Cobertura e Resumo) lista só referências com
+  **estoque atual > 0**; as que estão sem estoque e ainda vendem aparecem nas ameaças de ruptura (`04`).
 - **Data de entrada no estoque** = primeira entrada da referência em qualquer loja (`fato_entradas`, operação `E`).
   **Dias em estoque** = data de referência do relatório − data de entrada. Quando a primeira entrada é o saldo
   da implantação do Microvix (primeiro "Balanço do item" de cada loja), a célula fica destacada em amarelo.
@@ -138,15 +141,36 @@ copy config.example.yaml config.yaml    # depois preencha a chave e os CNPJs
 Rotina de atualização (tudo de uma vez, com log em `logs/`):
 
 ```bash
-run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio -> estoque
+run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio -> estoque -> pdf
 run_pipeline.bat --a-partir transform  # retoma a partir de uma etapa
 run_pipeline.bat --so gold             # roda só uma etapa
 ```
 
 O `run_pipeline.py` interrompe tudo se `extract` ou `transform` falhar. `gold` e `relatorio` rodam
-independentes uns dos outros (`estoque` também). Uma trava (`data/pipeline.lock`) impede duas execuções ao mesmo tempo, e logs
+independentes uns dos outros (`estoque` e `pdf` também). Uma trava (`data/pipeline.lock`) impede duas execuções ao mesmo tempo, e logs
 com mais de 30 dias são apagados. Código de saída: `0` ok, `1` alguma etapa falhou, `2` já estava rodando.
 Se der `PermissionError`, quase sempre é uma planilha de saída aberta no Excel.
+
+### PDF dos relatórios (opcional)
+
+Gera `data/gold/pdf/cobertura_estoque_AAAA-MM-DD.pdf` a partir da aba `Cobertura` de
+`data/gold/02_cobertura.xlsx`, em A4 paisagem, com cabeçalho da tabela e legenda repetidos em toda página,
+bordas finas e "Página X de Y". Rodar de novo no mesmo dia sobrescreve. O XLSX original não é alterado:
+o layout é aplicado numa cópia temporária.
+
+- **Pré-requisito:** LibreOffice instalado. O script procura o `soffice.exe` na chave `soffice` do
+  `config.yaml` (opcional), depois no `PATH` e em `C:\Program Files\LibreOffice\program\`.
+- **Ligar:** em `relatorios_pdf.yaml` (versionado), troque `ativo: false` por `ativo: true`. Larguras de
+  coluna, filtros (padrão: só estoque atual > 0), bordas e título ficam no mesmo arquivo.
+- **Rodar:** a etapa `pdf` roda no fim do pipeline (desligada, termina sem fazer nada). Avulso:
+
+```bash
+run_pipeline.bat --so pdf              # depois de o gold já ter rodado
+python pdf_relatorios.py --so cobertura
+```
+
+Se a etapa falhar (LibreOffice ausente, PDF aberto num leitor), o pipeline termina "com falhas", mas os
+Excel continuam intactos. Testes: `python -m unittest tests.test_pdf -v`.
 
 ### Agendamento (Agendador de Tarefas do Windows)
 

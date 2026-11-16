@@ -1,0 +1,32 @@
+# PDFs opcionais dos relatórios da camada gold (gerados por pdf_relatorios.py / etapa "pdf").
+# Versionado e sem segredos. O caminho do LibreOffice, se precisar, vai no config.yaml local
+# (chave "soffice"); sem ela, o script procura no PATH e em C:\Program Files\LibreOffice.
+
+ativo: false                       # chave geral; false = a etapa não faz nada
+pasta_saida: data/gold/pdf
+
+relatorios:
+  cobertura:
+    ativo: true
+    arquivo: 02_cobertura.xlsx     # dentro de data/gold
+    abas: [Cobertura]
+    titulo: "Karamello · Cobertura de Estoque"
+    nome_pdf: cobertura_estoque    # vira cobertura_estoque_AAAA-MM-DD.pdf
+    fonte_pt: 10
+    repetir_linhas: "1:3"          # nota, legenda do amarelo e cabeçalho da tabela em toda página
+    bordas: {ativo: true, estilo: thin, cor: "BFBFBF"}
+    filtros:                       # mantém só as linhas que atendem a todos os filtros
+      - {coluna: "Estoque atual", operador: ">", valor: 0}
+    colunas:                       # largura em caracteres, por nome do cabeçalho (linha 3)
+      # alinhamento opcional: esquerda | centro | direita (padrão: deduzido pelo conteúdo)
+      Referência: {largura: 14, quebrar_linha: true}
+      Produto: {largura: 36, quebrar_linha: true}   # 32 dava 5 páginas no Windows; 36 cabe em 4
+      Linha: 20                    # menos que isso corta "SHORT/BERMUDAS" com o recuo (RF16)
+      Estoque atual: 8
+      Peças vendidas (30 dias): 11  # se JANELA_DIAS mudar no gold.py, ajustar o nome aqui
+      Venda média/dia: 9
+      Cobertura (dias): 10
+      Classificação: {largura: 12, alinhamento: centro}
+      Data de entrada no estoque: 12
+      Data da última venda: 12
+      Dias em estoque: 9

@@ -17,6 +17,8 @@ Regras (requerimento validado com o cliente):
     - Vendas líquidas: devoluções já entram negativas na fato_vendas.
     - Cobertura (dias) = estoque atual / venda média diária dos últimos 30 dias.
       Baixa < 20 dias · Adequada 20 a 45 · Excesso > 45 (ideal ~40).
+      O relatório de cobertura lista só referências com estoque atual > 0 (as sem estoque que
+      ainda vendem aparecem no relatório de ameaças de ruptura).
     - Ameaça de ruptura: referência + tamanho com cobertura < 20 dias, por loja e consolidado.
     - Cobertura também traz, por referência: data de entrada no estoque (primeira entrada em
       qualquer loja, de qualquer origem), data da última venda e dias em estoque (data de
@@ -32,6 +34,8 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+from regras_cobertura import somente_com_estoque
 
 RAW = Path("data/raw")
 CUR = Path("data/curated")
@@ -155,9 +159,10 @@ NOTA = (f"Coleção {COLECAO} · dados até {DATA_REF:%d/%m/%Y} · gerado em "
         f"{dt.datetime.now():%d/%m/%Y %H:%M}")
 
 
-def salvar(arquivo, abas):
+def salvar(arquivo, abas, nota=NOTA):
     """abas: lista de (nome_aba, dataframe, {coluna: formato}) ou
-    (nome_aba, dataframe, {coluna: formato}, {coluna: máscara booleana}, legenda) para destacar células"""
+    (nome_aba, dataframe, {coluna: formato}, {coluna: máscara booleana}, legenda) para destacar células.
+    nota: texto da linha 1 de cada aba (padrão: NOTA)"""
     caminho = GOLD / arquivo
     with pd.ExcelWriter(caminho, engine="openpyxl") as xw:
         for nome, df, *_ in abas:
@@ -166,7 +171,7 @@ def salvar(arquivo, abas):
     for nome, df, fmts, *extra in abas:
         destaques, legenda = (extra + [{}, None])[:2]
         ws = wb[nome]
-        ws["A1"] = NOTA
+        ws["A1"] = nota
         ws["A1"].font = Font(name="Arial", italic=True, color="666666")
         if legenda:
             ws["A2"] = legenda
@@ -255,6 +260,10 @@ r2["data_entrada"] = pd.to_datetime(r2["data_entrada"])
 r2["ultima_venda"] = pd.to_datetime(r2["ultima_venda"])
 r2["dias_estoque"] = (pd.Timestamp(DATA_REF) - r2["data_entrada"]).dt.days.clip(lower=0)
 r2 = r2.sort_values("cobertura", na_position="last").reset_index(drop=True)
+# só referências com estoque atual > 0; filtra antes do destaque, do resumo e do salvar,
+# para que a aba Cobertura, o autofiltro, o Resumo e o amarelo usem as mesmas linhas
+r2, omitidas = somente_com_estoque(r2)
+print(f"  Cobertura: {omitidas} referências com estoque 0 omitidas; {len(r2)} mantidas")
 implantacao = r2["entrada_implantacao"]
 r2 = r2[["referencia", "produto", "linha", "estoque", "pecas_janela", "venda_media_dia",
          "cobertura", "classificacao", "data_entrada", "ultima_venda", "dias_estoque"]].rename(columns={
@@ -268,13 +277,15 @@ LEGENDA_IMPL = ("Data de entrada em amarelo = saldo da implantação do Microvix
 resumo2 = (r2.groupby("Classificação").agg(Referências=("Referência", "count"),
                                            Estoque=("Estoque atual", "sum"))
            .reindex(["Baixa", "Adequada", "Excesso", "Sem venda"]).fillna(0).reset_index())
+assert (r2["Estoque atual"] > 0).all(), "relatório de cobertura com estoque atual <= 0"
 salvar("02_cobertura.xlsx", [
     ("Cobertura", r2, {"Estoque atual": "qtd", f"Peças vendidas ({DIAS} dias)": "qtd",
                        "Venda média/dia": "dias", "Cobertura (dias)": "dias",
                        "Data de entrada no estoque": "data", "Data da última venda": "data",
                        "Dias em estoque": "qtd"},
      {"Data de entrada no estoque": implantacao, "Dias em estoque": implantacao}, LEGENDA_IMPL),
-    ("Resumo", resumo2, {"Referências": "qtd", "Estoque": "qtd"})])
+    ("Resumo", resumo2, {"Referências": "qtd", "Estoque": "qtd"})],
+    nota=NOTA + " · somente estoque atual > 0")
 
 # ---------------------------------------------------------------------
 # Relatório 3: vendas por tamanho e linha

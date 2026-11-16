@@ -1,12 +1,13 @@
 """Orquestra a rotina completa do pipeline Karamello.
 
-Executa, em ordem (falha em extract/transform interrompe; gold, relatorio e estoque rodam
+Executa, em ordem (falha em extract/transform interrompe; gold, relatorio, estoque e pdf rodam
 independentemente um do outro):
     1. extract.py tudo        (Microvix -> data/raw)
     2. transform.py           (raw -> data/curated)
     3. gold.py                (curated -> data/gold/*.xlsx)
     4. relatorio_excel.py     (curated -> saidas/relatorio_karamello_AAAA-MM-DD.xlsx)
     5. estoque_historico.py   (raw/curated -> saldo diário, validação e ciclo de vida em data/gold)
+    6. pdf_relatorios.py      (data/gold/*.xlsx -> data/gold/pdf/*.pdf; opcional, ver relatorios_pdf.yaml)
 
 Uso:
     python run_pipeline.py                     # rotina completa
@@ -38,6 +39,7 @@ ETAPAS = {
     "gold": ["gold.py"],
     "relatorio": ["relatorio_excel.py"],
     "estoque": ["estoque_historico.py"],
+    "pdf": ["pdf_relatorios.py"],   # desligado por padrão (relatorios_pdf.yaml); termina sem fazer nada
 }
 # Etapas cuja falha interrompe o pipeline. As demais (relatórios) são independentes entre si:
 # se uma falhar, a outra ainda roda, e o código de saída final indica a falha.

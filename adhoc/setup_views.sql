@@ -29,28 +29,16 @@ select * from read_parquet('data/curated/fato_vendas*.parquet', union_by_name = 
 -- Por isso cada aba é lida a partir de A3, e as linhas vazias do fim da planilha são filtradas.
 -- Se o gold.py mudar o layout (colunas ou nome das abas), a view quebra no setup.py.
 
+-- Ranking mensal: top 20 da coleção atual por peças vendidas no mês corrente (ver nota na linha 1).
 create or replace view gold_ranking_produtos as
-select "Rank faturamento"          as rank_faturamento,
-       "Rank quantidade"           as rank_quantidade,
+select "Rank"                      as rank,
        "Referência"                as referencia,
        "Produto"                   as produto,
        "Linha"                     as linha,
        "Peças vendidas"            as pecas_vendidas,
        "Faturamento líquido (R$)"  as faturamento_liquido,
        "Estoque atual"             as estoque_atual
-from read_xlsx('data/gold/01_ranking_produtos.xlsx', sheet = 'Ranking', range = 'A3:H')
-where "Referência" is not null;
-
-create or replace view gold_menos_vendidos as
-select "Rank faturamento"          as rank_faturamento,
-       "Rank quantidade"           as rank_quantidade,
-       "Referência"                as referencia,
-       "Produto"                   as produto,
-       "Linha"                     as linha,
-       "Peças vendidas"            as pecas_vendidas,
-       "Faturamento líquido (R$)"  as faturamento_liquido,
-       "Estoque atual"             as estoque_atual
-from read_xlsx('data/gold/01_ranking_produtos.xlsx', sheet = '30 menos vendidos', range = 'A3:H')
+from read_xlsx('data/gold/01_ranking_produtos.xlsx', sheet = 'Ranking', range = 'A3:G')
 where "Referência" is not null;
 
 create or replace view gold_cobertura as

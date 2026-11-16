@@ -6,6 +6,24 @@ ativo: false                       # chave geral; false = a etapa não faz nada
 pasta_saida: data/gold/pdf
 
 relatorios:
+  ranking:
+    ativo: true
+    arquivo: 01_ranking_produtos.xlsx  # dentro de data/gold
+    abas: [Ranking]
+    titulo: "Karamello · Ranking de Produtos do Mês"   # mês e período saem na nota (linha 1)
+    nome_pdf: ranking_produtos     # vira ranking_produtos_AAAA-MM-DD.pdf
+    fonte_pt: 10
+    repetir_linhas: "1:3"          # nota (coleção e mês) e cabeçalho da tabela em toda página
+    bordas: {ativo: true, estilo: thin, cor: "BFBFBF"}
+    colunas:                       # largura em caracteres, por nome do cabeçalho (linha 3)
+      Rank: {largura: 7, alinhamento: centro}
+      Referência: {largura: 14, quebrar_linha: true}
+      Produto: {largura: 40, quebrar_linha: true}
+      Linha: 20
+      Peças vendidas: 10
+      Faturamento líquido (R$): 15
+      Estoque atual: 9
+
   cobertura:
     ativo: true
     arquivo: 02_cobertura.xlsx     # dentro de data/gold

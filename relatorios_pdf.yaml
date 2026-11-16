@@ -2,7 +2,7 @@
 # Versionado e sem segredos. O caminho do LibreOffice, se precisar, vai no config.yaml local
 # (chave "soffice"); sem ela, o script procura no PATH e em C:\Program Files\LibreOffice.
 
-ativo: false                       # chave geral; false = a etapa não faz nada
+ativo: true                       # chave geral; false = a etapa não faz nada
 pasta_saida: data/gold/pdf
 
 relatorios:

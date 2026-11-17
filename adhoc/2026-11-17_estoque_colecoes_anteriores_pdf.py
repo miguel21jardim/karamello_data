@@ -1,7 +1,8 @@
 """PDF por loja do relatório de estoque das coleções anteriores (aba Detalhe).
 
 Pedido (17/11/2026): um PDF por loja, sem a Matriz, com a lista de referências da aba Detalhe do
-2026-11-17_estoque_colecoes_anteriores.xlsx, incluindo o valor a custo. Cada loja cabe em UMA
+2026-11-17_estoque_colecoes_anteriores.xlsx: estoque, preço original, preço atual e % de desconto
+(as colunas de valor do estoque ficam só no Excel). Cada loja cabe em UMA
 página A4 retrato: a tabela é reduzida para caber e textos longos (coleção, produto) podem ser
 cortados. Não entra no pipeline nem no relatorios_pdf.yaml: roda sob demanda.
 
@@ -50,9 +51,10 @@ col_atual = notas.loc[notas["Item"] == "Coleção atual (excluída)", "Descriç�
 data_excel = dt.datetime.fromtimestamp(EXCEL.stat().st_mtime)
 
 COLUNAS = ["Coleção", "Referência", "Produto", "Categoria", "Subcategoria", "Estoque atual (peças)",
-           "Preço de venda (R$)", "Valor do estoque (R$)", "Valor do estoque a custo (R$)"]
-FORMATOS = {"Estoque atual (peças)": "#,##0", "Preço de venda (R$)": "R$ #,##0.00",
-            "Valor do estoque (R$)": "R$ #,##0.00", "Valor do estoque a custo (R$)": "R$ #,##0.00"}
+           "Preço de venda original (R$)", "Preço de venda atual (R$)", "% de desconto"]
+FORMATOS = {"Estoque atual (peças)": "#,##0", "Preço de venda original (R$)": "R$ #,##0.00",
+            "Preço de venda atual (R$)": "R$ #,##0.00", "% de desconto": "0%"}
+SEM_VALOR = "—"   # referência sem preço original registrado
 CFG = {**PADRAO_RELATORIO, "titulo": None, "fonte_pt": 10, "repetir_linhas": "1:3",
        "colunas": {
            # sem quebra de linha: cada referência ocupa uma linha só (texto longo é cortado)
@@ -62,9 +64,9 @@ CFG = {**PADRAO_RELATORIO, "titulo": None, "fonte_pt": 10, "repetir_linhas": "1:
            "Categoria": 11,
            "Subcategoria": 12,
            "Estoque atual (peças)": 8,
-           "Preço de venda (R$)": 11,
-           "Valor do estoque (R$)": 12,
-           "Valor do estoque a custo (R$)": 13,
+           "Preço de venda original (R$)": {"largura": 12, "alinhamento": "direita"},
+           "Preço de venda atual (R$)": {"largura": 12, "alinhamento": "direita"},
+           "% de desconto": {"largura": 10, "alinhamento": "direita"},
        }}
 CAB_FONT = Font(name="Arial", bold=True, color="FFFFFF")
 CAB_FILL = PatternFill("solid", fgColor="4A2C5E")
@@ -82,7 +84,8 @@ def montar_xlsx(loja, df, destino):
     ws.title = "Estoque"
     ws["A1"] = (f"{loja} · coleções anteriores (fora a coleção atual, {col_atual}) · "
                 f"{df['Referência'].nunique()} referências · estoque da carga de {data_excel:%d/%m/%Y}")
-    ws["A2"] = "Estoque = soma dos SKUs com saldo positivo. Valor = estoque × preço de venda; a custo = estoque × custo médio."
+    ws["A2"] = ("Original = maior preço de tabela registrado no Microvix (desde 30/06/2026). "
+                "Desconto = 1 − atual ÷ original. Estoque = soma dos SKUs com saldo positivo.")
     for j, col in enumerate(COLUNAS, start=1):
         c = ws.cell(3, j, col)
         c.font, c.fill = CAB_FONT, CAB_FILL
@@ -90,12 +93,13 @@ def montar_xlsx(loja, df, destino):
     i = 3
     for i, row in enumerate(linhas, start=4):
         for j, (col, v) in enumerate(zip(COLUNAS, row), start=1):
-            c = ws.cell(i, j, None if pd.isna(v) else v)
+            if pd.isna(v):
+                v = SEM_VALOR if col in ("Preço de venda original (R$)", "% de desconto") else None
+            c = ws.cell(i, j, v)
             if col in FORMATOS:
                 c.number_format = FORMATOS[col]
     i += 1
-    tot = df[["Estoque atual (peças)", "Valor do estoque (R$)", "Valor do estoque a custo (R$)"]].sum()
-    valores = {"Coleção": "Total", **tot.to_dict()}
+    valores = {"Coleção": "Total", "Estoque atual (peças)": df["Estoque atual (peças)"].sum()}
     for j, col in enumerate(COLUNAS, start=1):
         v = valores.get(col)
         c = ws.cell(i, j, int(v) if col == "Estoque atual (peças)" else v)

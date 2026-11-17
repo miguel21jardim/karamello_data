@@ -8,7 +8,12 @@ Escopo combinado:
 - Coleção atual = mesma regra do gold.py (maior id_colecao entre as que venderam nos últimos 30 dias);
   ela fica de fora. Entram todas as outras coleções e todas as lojas.
 - Nível: loja × coleção × referência (sem abrir por SKU). Só SKUs com saldo positivo entram na soma.
-- Valor do estoque = estoque × preço de venda; valor a custo = estoque × custo médio.
+- Valor do estoque = estoque × preço de venda atual; valor a custo = estoque × custo médio.
+- Preço de venda atual = preço de tabela de hoje (fato_estoque.preco_venda); a remarcação é feita no cadastro.
+- Preço de venda original (pedido de 17/11): maior preço de tabela já registrado para a referência no
+  Microvix (LinxMovimento.preco_tabela_epoca das vendas e das entradas de compra, desde 30/06/2026). Os preços
+  só caem com o tempo, então o maior é o primeiro. % de desconto = 1 − atual ÷ original. Limitação: remarcação
+  feita antes do Microvix não aparece (o "original" é o preço de julho).
 - SKUs com saldo negativo (das coleções do relatório) e SKUs com estoque mas sem cadastro de produto vão
   para a aba "Pendências", só com loja, SKU e quantidade.
 
@@ -52,6 +57,24 @@ qualify row_number() over (partition by cod_produto
                            order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
 """)
 
+# preço de tabela original por referência: maior preco_tabela_epoca das vendas (S com tipo '', S ou V)
+# e das entradas de compra. Transferências ficam de fora (o preço delas é custo, não tabela).
+con.sql(f"""
+create view preco_original as
+with mov as (
+    select * from read_parquet('{(RAW / 'LinxMovimento').as_posix()}/**/*.parquet', union_by_name = true)
+    qualify row_number() over (partition by _cnpj_consulta, transacao, cod_produto, ordem
+                               order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
+)
+select p.referencia, max(try_cast(m.preco_tabela_epoca as double)) as preco_original
+from mov m join dim_produto p on p.cod_produto = try_cast(m.cod_produto as bigint)
+where trim(m.cancelado) = 'N' and trim(m.excluido) = 'N'
+  and try_cast(m.preco_tabela_epoca as double) > 0
+  and ((trim(m.operacao) = 'S' and coalesce(trim(m.tipo_transacao), '') in ('', 'S', 'V'))
+       or (trim(m.operacao) = 'E' and m.natureza_operacao ilike '%COMPRA%'))
+group by p.referencia
+""")
+
 # ---------- coleção atual (regra do gold.py) ----------
 DATA_REF = con.execute("select max(data) from fato_vendas").fetchone()[0]
 if args.colecao:
@@ -89,19 +112,25 @@ detalhe = con.execute("""
 select loja                                   as "Loja",
        colecao                                as "Coleção",
        referencia                             as "Referência",
-       any_value(nome)                        as "Produto",
-       any_value(categoria)                   as "Categoria",
-       any_value(subcategoria)                as "Subcategoria",
+       min(nome)                              as "Produto",
+       min(categoria)                         as "Categoria",
+       min(subcategoria)                      as "Subcategoria",
        sum(estoque)::integer                  as "Estoque atual (peças)",
-       max(preco_venda)                       as "Preço de venda (R$)",
+       any_value(o.preco_original)            as "Preço de venda original (R$)",
+       max(preco_venda)                       as "Preço de venda atual (R$)",
+       1 - max(preco_venda) / any_value(o.preco_original) as "% de desconto",
        sum(estoque * preco_venda)             as "Valor do estoque (R$)",
        sum(estoque * custo_medio)             as "Valor do estoque a custo (R$)",
        min(codigo_loja) as _ord_loja, min(id_colecao) as _ord_col
-from base
+from base left join preco_original o using (referencia)
 where not sem_cadastro and colecao is distinct from $c and estoque > 0
 group by loja, colecao, referencia
 order by _ord_loja, _ord_col, colecao, referencia
 """, {"c": COLECAO}).df().drop(columns=["_ord_loja", "_ord_col"])
+
+n_sem_orig = detalhe.loc[detalhe["Preço de venda original (R$)"].isna(), "Referência"].nunique()
+if n_sem_orig:
+    print(f"{n_sem_orig} referência(s) sem preço original registrado (original e desconto em branco).")
 
 # ---------- resumo loja x coleção ----------
 lojas = con.execute("select loja from dim_loja order by codigo_loja").df()["loja"].tolist()
@@ -145,13 +174,15 @@ F_TOT = Font(name=FONTE, size=10, bold=True)
 FILL_CAB = PatternFill("solid", fgColor="4A2C5E")
 FILL_TOT = PatternFill("solid", fgColor="EDE7F1")
 BORDA_TOT = Border(top=Side(style="thin", color="4A2C5E"))
-FMT_INT, FMT_RS = "#,##0", "R$ #,##0.00"
+FMT_INT, FMT_RS, FMT_PCT = "#,##0", "R$ #,##0.00", "0.0%"
 NOTA = f"Posição do estoque da última carga · coleção atual ({COLECAO}) fora · gerado em {dt.date.today():%d/%m/%Y}"
 
 
 def fmt_col(nome):
     if "R$" in nome:
         return FMT_RS
+    if nome.startswith("%"):
+        return FMT_PCT
     if nome in ("Estoque", "Referências") or "peças" in nome.lower():
         return FMT_INT
     return None
@@ -228,9 +259,17 @@ with pd.ExcelWriter(SAIDA, engine="openpyxl") as xw:
         ("Coleções incluídas", ", ".join(colecoes)),
         ("Nível", "Loja × coleção × referência (cores e tamanhos somados)."),
         ("Estoque atual", "Soma dos SKUs com saldo positivo. SKUs com saldo negativo ficam fora da soma e aparecem na aba Pendências."),
-        ("Preço de venda", "Preço de tabela do Microvix (fato_estoque.preco_venda); é o mesmo entre lojas, cores e tamanhos da referência."
-                           + (f" ATENÇÃO: {n_div} referência x loja com mais de um preço; mostrado o maior." if n_div else "")),
-        ("Valor do estoque", "Estoque × preço de venda, somado por SKU."),
+        ("Preço de venda atual", "Preço de tabela de hoje no Microvix (fato_estoque.preco_venda); é o mesmo entre lojas, cores e "
+                                 "tamanhos da referência. A remarcação é feita no cadastro, então ele já reflete o desconto."
+                                 + (f" ATENÇÃO: {n_div} referência x loja com mais de um preço; mostrado o maior." if n_div else "")),
+        ("Preço de venda original", "Maior preço de tabela já registrado para a referência no Microvix (vendas e entradas de compra "
+                                    "desde 30/06/2026). Os preços só caem com o tempo, então é o primeiro preço. Limitação: se o "
+                                    "produto já tinha sido remarcado antes do Microvix, o original é o preço de julho e o desconto "
+                                    "real é maior que o mostrado."
+                                    + (f" {n_sem_orig} referência(s) sem nenhum registro de preço: original e desconto em branco."
+                                       if n_sem_orig else "")),
+        ("% de desconto", "1 − preço de venda atual ÷ preço de venda original."),
+        ("Valor do estoque", "Estoque × preço de venda atual, somado por SKU."),
         ("Valor do estoque a custo", "Estoque × custo médio da loja, somado por SKU."),
         ("Pendências", f"{(pend['Tipo'] == 'Estoque negativo').sum()} SKU x loja com estoque negativo "
                        f"({int(pend.loc[pend['Tipo'] == 'Estoque negativo', 'Estoque'].sum())} peças) e "

@@ -1,11 +1,12 @@
 """PDF por loja do relatório de estoque das coleções anteriores (aba Detalhe).
 
 Pedido (17/11/2026): um PDF por loja, sem a Matriz, com a lista de referências da aba Detalhe do
-2026-11-17_estoque_colecoes_anteriores.xlsx. Pode ocupar mais de uma página (cabeçalho repetido)
-e inclui o valor a custo. Não entra no pipeline nem no relatorios_pdf.yaml: roda sob demanda.
+2026-11-17_estoque_colecoes_anteriores.xlsx, incluindo o valor a custo. Cada loja cabe em UMA
+página A4 retrato: a tabela é reduzida para caber e textos longos (coleção, produto) podem ser
+cortados. Não entra no pipeline nem no relatorios_pdf.yaml: roda sob demanda.
 
 Visual: o mesmo dos PDFs do pipeline (reaproveita aplicar_layout, converter_pdf e publicar do
-pdf_relatorios.py): A4 paisagem, Arial 10, bordas cinza, nota na linha 1, cabeçalho repetido,
+pdf_relatorios.py): Arial, bordas cinza, nota na linha 1, cabeçalho roxo,
 "Página X de N" no rodapé.
 
 Uso (depois de gerar o Excel com 2026-11-17_estoque_colecoes_anteriores.py):
@@ -54,15 +55,16 @@ FORMATOS = {"Estoque atual (peças)": "#,##0", "Preço de venda (R$)": "R$ #,##0
             "Valor do estoque (R$)": "R$ #,##0.00", "Valor do estoque a custo (R$)": "R$ #,##0.00"}
 CFG = {**PADRAO_RELATORIO, "titulo": None, "fonte_pt": 10, "repetir_linhas": "1:3",
        "colunas": {
-           "Coleção": 36,                # cabe "BEM-ME-QUER PETALAS QUE CAEM" sem quebrar a linha
+           # sem quebra de linha: cada referência ocupa uma linha só (texto longo é cortado)
+           "Coleção": 20,
            "Referência": {"largura": 11, "alinhamento": "centro"},
-           "Produto": {"largura": 42, "quebrar_linha": True},
-           "Categoria": {"largura": 14, "quebrar_linha": True},
-           "Subcategoria": {"largura": 15, "quebrar_linha": True},
-           "Estoque atual (peças)": 10,
-           "Preço de venda (R$)": 12,
-           "Valor do estoque (R$)": 14,
-           "Valor do estoque a custo (R$)": 14,
+           "Produto": 32,
+           "Categoria": 11,
+           "Subcategoria": 12,
+           "Estoque atual (peças)": 8,
+           "Preço de venda (R$)": 11,
+           "Valor do estoque (R$)": 12,
+           "Valor do estoque a custo (R$)": 13,
        }}
 CAB_FONT = Font(name="Arial", bold=True, color="FFFFFF")
 CAB_FILL = PatternFill("solid", fgColor="4A2C5E")
@@ -120,6 +122,11 @@ with tempfile.TemporaryDirectory(prefix="karamello_pdf_") as tmp:
         avisos = []
         aplicar_layout(wb.active, {**CFG, "titulo": f"Karamello · Estoque de Coleções Anteriores · {loja}"},
                        agora, avisos)
+        ws = wb.active
+        ws.page_setup.orientation = "portrait"   # uma página A4 em pé por loja
+        ws.page_setup.fitToHeight = 1
+        ws.page_margins.left = ws.page_margins.right = 0.3
+        ws.page_margins.top = ws.page_margins.bottom = 0.6
         wb.save(xlsx)
         for a in avisos:
             print(f"  aviso: {a}")

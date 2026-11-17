@@ -20,4 +20,5 @@ logs/
 adhoc/analise.duckdb
 adhoc/analise.duckdb.wal
 adhoc/saidas/*.xlsx
+adhoc/saidas/**/*.pdf
 .ipynb_checkpoints/

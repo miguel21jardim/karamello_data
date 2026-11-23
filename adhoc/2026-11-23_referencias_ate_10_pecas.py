@@ -13,6 +13,9 @@ Escopo combinado:
 - Preço atual = preço de tabela de hoje (fato_estoque.preco_venda); se houver mais de um, o maior.
 - Preço original e % de desconto: mesma regra do 2026-11-17_estoque_colecoes_anteriores.py (maior
   preco_tabela_epoca do LinxMovimento nas vendas e entradas de compra, desde 30/06/2026).
+- Correção (pedido de 23/11): com --precos, o preço original passa a ser o da aba "Preço correto" da
+  planilha de correção (coluna "Preço correto (maior)", por referência), porque no Microvix muitas peças
+  antigas já entraram com preço remarcado. Referência fora da planilha fica com o do Microvix.
 
 Saídas:
     adhoc/saidas/2026-11-23_referencias_ate_10_pecas.xlsx
@@ -25,6 +28,7 @@ Uso:
 import argparse
 import datetime as dt
 import sys
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -45,6 +49,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--dados", default=str(RAIZ / "data"), help="pasta data/ do pipeline")
 ap.add_argument("--saida", default=str(ADHOC / "saidas"), help="pasta das saídas")
 ap.add_argument("--max", type=int, default=10, help="estoque máximo da referência na rede")
+ap.add_argument("--precos", help="planilha (.ods/.xlsx) com a aba 'Preço correto': Referência e "
+                                 "'Preço correto (maior)'; substitui o preço original do Microvix")
 ap.add_argument("--sem-pdf", action="store_true")
 args = ap.parse_args()
 
@@ -111,6 +117,36 @@ having sum(estoque) between 1 and $max
 order by _ord_col nulls last, "Coleção", "Referência"
 """, {"max": MAX, "c": COLECAO_ATUAL}).df()
 
+
+
+def ler_precos(caminho):
+    """Aba 'Preço correto' da planilha de correção (ODS é convertido para xlsx pelo LibreOffice)."""
+    caminho = Path(caminho)
+    with tempfile.TemporaryDirectory(prefix="karamello_precos_") as tmp:
+        if caminho.suffix.lower() == ".ods":
+            subprocess.run([str(localizar_soffice()), "--headless", "--convert-to", "xlsx", "--outdir", tmp,
+                            str(caminho)], check=True, capture_output=True, timeout=120)
+            caminho = Path(tmp) / f"{caminho.stem}.xlsx"
+        df = pd.read_excel(caminho, sheet_name="Preço correto", dtype={"Referência": str})
+    df["Referência"] = df["Referência"].str.strip()
+    return df.dropna(subset=["Preço correto (maior)"]).set_index("Referência")["Preço correto (maior)"]
+
+
+ref["Fonte do preço original"] = ref["Preço original (R$)"].notna().map({True: "Microvix", False: None})
+n_corr = n_alt = 0
+if args.precos:
+    corr = ler_precos(args.precos)
+    tem = ref["Referência"].isin(corr.index)
+    novo = ref.loc[tem, "Referência"].map(corr)
+    n_corr, n_alt = int(tem.sum()), int((novo.round(2) != ref.loc[tem, "Preço original (R$)"].round(2)).sum())
+    ref.loc[tem, "Preço original (R$)"] = novo
+    ref.loc[tem, "Fonte do preço original"] = "Planilha corrigida"
+    orig, atual = ref["Preço original (R$)"], ref["Preço atual (R$)"]
+    ref["% de desconto"] = (1 - atual / orig).clip(lower=0).where(orig > 0)
+    print(f"Preços corrigidos: {n_corr} referências na planilha, {n_alt} com preço original alterado; "
+          f"{len(ref) - n_corr} sem correção (fica o do Microvix): "
+          f"{', '.join(ref.loc[~tem, 'Referência'])}")
+
 n_div = int(ref["_preco_div"].sum())
 ref = ref.drop(columns=["_preco_div", "_ord_col"])
 colecoes = list(dict.fromkeys(ref["Coleção"]))
@@ -166,7 +202,7 @@ ws["A2"], ws["A2"].font = NOTA, F_NOTA
 escrever(ws, ref, 4)
 ws.auto_filter.ref = f"A4:{get_column_letter(ref.shape[1])}{4 + len(ref)}"
 ws.freeze_panes = "C5"
-for letra, larg in zip("ABCDEFG", [26, 13, 42, 12, 14, 14, 12]):
+for letra, larg in zip("ABCDEFGH", [26, 13, 42, 12, 14, 14, 12, 18]):
     ws.column_dimensions[letra].width = larg
 ws.row_dimensions[4].height = 30
 
@@ -192,6 +228,10 @@ notas = pd.DataFrame([
                        "de julho e o desconto real é maior que o mostrado."
                        + (f" {n_sem_orig} referência(s) sem registro de preço: original e desconto em branco."
                           if n_sem_orig else "")),
+    ("Correção de preços", (f"Preço original substituído pela aba 'Preço correto' da planilha "
+                            f"{Path(args.precos).name} em {n_corr} referências, "
+                            f"{n_alt} com valor diferente do Microvix. As demais ficam com o do Microvix "
+                            f"(coluna 'Fonte do preço original').") if args.precos else "Nenhuma (só Microvix)."),
     ("% de desconto", "1 − preço atual ÷ preço original (0% quando o atual não é menor)."),
 ], columns=["Item", "Descrição"])
 escrever(ws, notas, 3)
@@ -222,7 +262,8 @@ ws = wb.active
 ws.title = "Referencias"
 ws["A1"] = (f"{len(ref)} referências em {len(colecoes)} coleções anteriores ({COLECAO_ATUAL} fora) · 1 a {MAX} peças na rede · "
             f"estoque da carga de {DATA_REF:%d/%m/%Y}")
-ws["A2"] = ("Original = maior preço de tabela registrado no Microvix (desde 30/06/2026). "
+ws["A2"] = (("Original = preço correto da planilha de correção (ou, sem correção, o maior registrado no Microvix). "
+             if args.precos else "Original = maior preço de tabela registrado no Microvix (desde 30/06/2026). ") +
             "Desconto = 1 − atual ÷ original. Estoque = soma de todas as lojas.")
 for j, col in enumerate(COLS_PDF, start=1):
     c = ws.cell(3, j, col)

@@ -6,7 +6,8 @@ e % de desconto. Entrega em Excel e em PDF.
 
 Escopo combinado:
 - Fonte: fato_estoque (saldo atual da última carga) + dim_produto.
-- Todas as coleções, inclusive a atual (marcada nas notas). Todas as lojas, inclusive a Matriz.
+- Todas as coleções, menos a atual (regra do gold.py: maior id_colecao entre as que venderam nos últimos
+  30 dias; pedido de 23/11). Todas as lojas, inclusive a Matriz.
 - Estoque da referência = soma dos SKUs com saldo positivo em todas as lojas (cores e tamanhos somados).
   Entram as referências com 1 a 10 peças.
 - Preço atual = preço de tabela de hoje (fato_estoque.preco_venda); se houver mais de um, o maior.
@@ -80,7 +81,7 @@ where trim(m.cancelado) = 'N' and trim(m.excluido) = 'N'
 group by p.referencia
 """)
 
-# coleção atual (regra do gold.py), só para as notas
+# coleção atual (regra do gold.py): fica de fora
 DATA_REF = con.execute("select max(data) from fato_vendas").fetchone()[0]
 COLECAO_ATUAL = con.execute(f"""
 select p.colecao from fato_vendas f
@@ -92,7 +93,7 @@ ref = con.execute("""
 with sku as (
     select coalesce(p.referencia, 'SKU ' || e.cod_produto) as referencia, p.nome, p.colecao, x.id_colecao, e.estoque, e.preco_venda
     from fato_estoque e join dim_produto p using (cod_produto) left join prod_extra x using (cod_produto)
-    where e.estoque > 0
+    where e.estoque > 0 and p.colecao is distinct from $c
 )
 select coalesce(colecao, '(sem coleção)')     as "Coleção",
        referencia                             as "Referência",
@@ -108,7 +109,7 @@ from sku left join preco_original o using (referencia)
 group by colecao, referencia
 having sum(estoque) between 1 and $max
 order by _ord_col nulls last, "Coleção", "Referência"
-""", {"max": MAX}).df()
+""", {"max": MAX, "c": COLECAO_ATUAL}).df()
 
 n_div = int(ref["_preco_div"].sum())
 ref = ref.drop(columns=["_preco_div", "_ord_col"])
@@ -136,7 +137,7 @@ FILL_TOT = PatternFill("solid", fgColor=LILAS)
 FMT = {"Estoque na rede (peças)": "#,##0", "Referências": "#,##0", "Peças": "#,##0",
        "Referências com desconto": "#,##0", "Preço original (R$)": "R$ #,##0.00",
        "Preço atual (R$)": "R$ #,##0.00", "% de desconto": "0%", "Desconto médio": "0%"}
-NOTA = (f"Referências com 1 a {MAX} peças em estoque somando todas as lojas · estoque da última carga "
+NOTA = (f"Referências com 1 a {MAX} peças em estoque somando todas as lojas · coleção atual ({COLECAO_ATUAL}) fora · estoque da última carga "
         f"(vendas até {DATA_REF:%d/%m/%Y}) · gerado em {dt.date.today():%d/%m/%Y}")
 
 
@@ -182,7 +183,7 @@ ws["A1"], ws["A1"].font = "Notas e regras", F_TIT
 notas = pd.DataFrame([
     ("Estoque na rede", f"Soma dos SKUs com saldo positivo em todas as lojas (inclusive a Matriz), cores e tamanhos "
                         f"somados. Entram as referências com 1 a {MAX} peças. SKUs com saldo negativo ficam de fora."),
-    ("Coleções", f"Todas, inclusive a atual ({COLECAO_ATUAL}). Ordem: da mais antiga para a mais nova."),
+    ("Coleções", f"Todas, menos a atual ({COLECAO_ATUAL}). Ordem: da mais antiga para a mais nova."),
     ("Referência", "Produto sem referência no cadastro aparece como 'SKU <código>' (um por SKU)."),
     ("Preço atual", "Preço de tabela de hoje no Microvix (fato_estoque.preco_venda). A remarcação é feita no cadastro."
                     + (f" {n_div} referência(s) têm mais de um preço entre lojas/SKUs: mostrado o maior." if n_div else "")),
@@ -219,7 +220,7 @@ SEM_VALOR = "—"
 wb = Workbook()
 ws = wb.active
 ws.title = "Referencias"
-ws["A1"] = (f"{len(ref)} referências em {len(colecoes)} coleções · 1 a {MAX} peças somando todas as lojas · "
+ws["A1"] = (f"{len(ref)} referências em {len(colecoes)} coleções anteriores ({COLECAO_ATUAL} fora) · 1 a {MAX} peças na rede · "
             f"estoque da carga de {DATA_REF:%d/%m/%Y}")
 ws["A2"] = ("Original = maior preço de tabela registrado no Microvix (desde 30/06/2026). "
             "Desconto = 1 − atual ÷ original. Estoque = soma de todas as lojas.")

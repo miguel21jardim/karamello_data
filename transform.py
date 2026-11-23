@@ -49,6 +49,10 @@ select * exclude (rn) from (
 con.sql("create view ref_lojas as select * from read_csv('ref/lojas.csv', all_varchar = true)")
 con.sql("create view ref_tamanhos as select * from read_csv('ref/tamanhos.csv', all_varchar = true)")
 con.sql("create view ref_categorias as select * from read_csv('ref/categorias.csv', all_varchar = true)")
+con.sql("create view ref_precos as select * from read_csv('ref/precos_originais.csv', all_varchar = true)")
+_dup = con.sql("select referencia from ref_precos group by all having count(*) > 1").fetchall()
+if _dup:   # referência repetida duplicaria os SKUs na dim_produto
+    raise SystemExit(f"ref/precos_originais.csv: referência repetida: {', '.join(r[0] for r in _dup)}")
 
 # ---------- 3. Fato de vendas (grão: item do documento) ----------
 # Regra de venda (validada no check.py):
@@ -119,6 +123,22 @@ from base b left join impl i using (_cnpj_consulta)
 """)
 
 # ---------- 4. Dimensões ----------
+# Preço original (cheio) por referência, para calcular o desconto das coleções antigas:
+#   1º ref/precos_originais.csv (preço corrigido à mão: no Microvix muitas peças antigas já entraram remarcadas);
+#   2º maior preco_tabela_epoca já registrado nas vendas (S com tipo '', S ou V) e nas entradas de compra
+#      (os preços só caem com o tempo, então o maior é o primeiro). Transferência fica fora: o preço é custo.
+#      Limitação: o Microvix só tem movimento desde 30/06/2026.
+con.sql("""
+create view preco_microvix as
+select trim(p.referencia) as referencia, max(try_cast(m.preco_tabela_epoca as double)) as preco
+from mov m join prod p on try_cast(p.cod_produto as bigint) = try_cast(m.cod_produto as bigint)
+where trim(m.cancelado) = 'N' and trim(m.excluido) = 'N'
+  and try_cast(m.preco_tabela_epoca as double) > 0
+  and ((trim(m.operacao) = 'S' and coalesce(trim(m.tipo_transacao), '') in ('', 'S', 'V'))
+       or (trim(m.operacao) = 'E' and m.natureza_operacao ilike '%COMPRA%'))
+group by all
+""")
+
 con.sql("""
 create table dim_produto as
 with p as (
@@ -137,10 +157,15 @@ select
     coalesce(c.subcategoria, trim(p.desc_linha))          as subcategoria,
     trim(p.desc_colecao)                                  as colecao,
     trim(p.desc_marca)                                    as marca,
-    coalesce(c.revisar_cadastro, 'S')                     as revisar_cadastro
+    coalesce(c.revisar_cadastro, 'S')                     as revisar_cadastro,
+    coalesce(try_cast(rp.preco_original as double), pm.preco) as preco_original,
+    case when rp.referencia is not null then 'Corrigido'
+         when pm.preco is not null      then 'Microvix' end as fonte_preco_original
 from p
 left join ref_tamanhos   t on t.tamanho_original = p.tam_orig
 left join ref_categorias c on c.desc_setor = trim(p.desc_setor) and c.desc_linha = trim(p.desc_linha)
+left join ref_precos    rp on trim(rp.referencia) = trim(p.referencia)
+left join preco_microvix pm on pm.referencia = trim(p.referencia)
 """)
 
 con.sql("""
@@ -194,6 +219,9 @@ union all
 select 'produto com setor/linha fora do de-para', count(*) from dim_produto where categoria = 'Não mapeado'
 union all
 select 'produto com tamanho fora do de-para', count(*) from dim_produto where grupo_tamanho = 'Não mapeado'
+union all
+select 'referência de ref/precos_originais.csv fora do cadastro', count(*)
+from ref_precos r anti join dim_produto p on p.referencia = trim(r.referencia)
 union all
 select 'estoque negativo (produto x loja)', count(*) from fato_estoque where estoque < 0
 """).show()

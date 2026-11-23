@@ -11,11 +11,8 @@ Escopo combinado:
 - Estoque da referência = soma dos SKUs com saldo positivo em todas as lojas (cores e tamanhos somados).
   Entram as referências com 1 a 10 peças.
 - Preço atual = preço de tabela de hoje (fato_estoque.preco_venda); se houver mais de um, o maior.
-- Preço original e % de desconto: mesma regra do 2026-11-17_estoque_colecoes_anteriores.py (maior
-  preco_tabela_epoca do LinxMovimento nas vendas e entradas de compra, desde 30/06/2026).
-- Correção (pedido de 23/11): com --precos, o preço original passa a ser o da aba "Preço correto" da
-  planilha de correção (coluna "Preço correto (maior)", por referência), porque no Microvix muitas peças
-  antigas já entraram com preço remarcado. Referência fora da planilha fica com o do Microvix.
+- Preço original = dim_produto.preco_original (ver transform.py): o corrigido em ref/precos_originais.csv
+  ou, sem correção, o maior preço de tabela registrado no Microvix. % de desconto = 1 − atual ÷ original.
 
 Saídas:
     adhoc/saidas/2026-11-23_referencias_ate_10_pecas.xlsx
@@ -28,7 +25,6 @@ Uso:
 import argparse
 import datetime as dt
 import sys
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -49,8 +45,6 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--dados", default=str(RAIZ / "data"), help="pasta data/ do pipeline")
 ap.add_argument("--saida", default=str(ADHOC / "saidas"), help="pasta das saídas")
 ap.add_argument("--max", type=int, default=10, help="estoque máximo da referência na rede")
-ap.add_argument("--precos", help="planilha (.ods/.xlsx) com a aba 'Preço correto': Referência e "
-                                 "'Preço correto (maior)'; substitui o preço original do Microvix")
 ap.add_argument("--sem-pdf", action="store_true")
 args = ap.parse_args()
 
@@ -71,21 +65,6 @@ from read_parquet('{(RAW / 'LinxProdutos').as_posix()}/**/*.parquet', union_by_n
 qualify row_number() over (partition by cod_produto
                            order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
 """)
-con.sql(f"""
-create view preco_original as
-with mov as (
-    select * from read_parquet('{(RAW / 'LinxMovimento').as_posix()}/**/*.parquet', union_by_name = true)
-    qualify row_number() over (partition by _cnpj_consulta, transacao, cod_produto, ordem
-                               order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
-)
-select p.referencia, max(try_cast(m.preco_tabela_epoca as double)) as preco_original
-from mov m join dim_produto p on p.cod_produto = try_cast(m.cod_produto as bigint)
-where trim(m.cancelado) = 'N' and trim(m.excluido) = 'N'
-  and try_cast(m.preco_tabela_epoca as double) > 0
-  and ((trim(m.operacao) = 'S' and coalesce(trim(m.tipo_transacao), '') in ('', 'S', 'V'))
-       or (trim(m.operacao) = 'E' and m.natureza_operacao ilike '%COMPRA%'))
-group by p.referencia
-""")
 
 # coleção atual (regra do gold.py): fica de fora
 DATA_REF = con.execute("select max(data) from fato_vendas").fetchone()[0]
@@ -97,7 +76,8 @@ order by x.id_colecao desc nulls last limit 1""").fetchone()[0]
 
 ref = con.execute("""
 with sku as (
-    select coalesce(p.referencia, 'SKU ' || e.cod_produto) as referencia, p.nome, p.colecao, x.id_colecao, e.estoque, e.preco_venda
+    select coalesce(p.referencia, 'SKU ' || e.cod_produto) as referencia, p.nome, p.colecao, x.id_colecao,
+           e.estoque, e.preco_venda, p.preco_original, p.fonte_preco_original
     from fato_estoque e join dim_produto p using (cod_produto) left join prod_extra x using (cod_produto)
     where e.estoque > 0 and p.colecao is distinct from $c
 )
@@ -105,52 +85,24 @@ select coalesce(colecao, '(sem coleção)')     as "Coleção",
        referencia                             as "Referência",
        min(nome)                              as "Produto",
        sum(estoque)::integer                  as "Estoque na rede (peças)",
-       any_value(o.preco_original)            as "Preço original (R$)",
+       max(preco_original)                    as "Preço original (R$)",
        max(preco_venda)                       as "Preço atual (R$)",
-       case when any_value(o.preco_original) > 0
-            then greatest(1 - max(preco_venda) / any_value(o.preco_original), 0) end as "% de desconto",
+       case when max(preco_original) > 0
+            then greatest(1 - max(preco_venda) / max(preco_original), 0) end as "% de desconto",
+       max(fonte_preco_original)              as "Fonte do preço original",
        count(distinct preco_venda) > 1        as _preco_div,
        min(id_colecao)                        as _ord_col
-from sku left join preco_original o using (referencia)
+from sku
 group by colecao, referencia
 having sum(estoque) between 1 and $max
 order by _ord_col nulls last, "Coleção", "Referência"
 """, {"max": MAX, "c": COLECAO_ATUAL}).df()
 
-
-
-def ler_precos(caminho):
-    """Aba 'Preço correto' da planilha de correção (ODS é convertido para xlsx pelo LibreOffice)."""
-    caminho = Path(caminho)
-    with tempfile.TemporaryDirectory(prefix="karamello_precos_") as tmp:
-        if caminho.suffix.lower() == ".ods":
-            subprocess.run([str(localizar_soffice()), "--headless", "--convert-to", "xlsx", "--outdir", tmp,
-                            str(caminho)], check=True, capture_output=True, timeout=120)
-            caminho = Path(tmp) / f"{caminho.stem}.xlsx"
-        df = pd.read_excel(caminho, sheet_name="Preço correto", dtype={"Referência": str})
-    df["Referência"] = df["Referência"].str.strip()
-    return df.dropna(subset=["Preço correto (maior)"]).set_index("Referência")["Preço correto (maior)"]
-
-
-ref["Fonte do preço original"] = ref["Preço original (R$)"].notna().map({True: "Microvix", False: None})
-n_corr = n_alt = 0
-if args.precos:
-    corr = ler_precos(args.precos)
-    tem = ref["Referência"].isin(corr.index)
-    novo = ref.loc[tem, "Referência"].map(corr)
-    n_corr, n_alt = int(tem.sum()), int((novo.round(2) != ref.loc[tem, "Preço original (R$)"].round(2)).sum())
-    ref.loc[tem, "Preço original (R$)"] = novo
-    ref.loc[tem, "Fonte do preço original"] = "Planilha corrigida"
-    orig, atual = ref["Preço original (R$)"], ref["Preço atual (R$)"]
-    ref["% de desconto"] = (1 - atual / orig).clip(lower=0).where(orig > 0)
-    print(f"Preços corrigidos: {n_corr} referências na planilha, {n_alt} com preço original alterado; "
-          f"{len(ref) - n_corr} sem correção (fica o do Microvix): "
-          f"{', '.join(ref.loc[~tem, 'Referência'])}")
-
 n_div = int(ref["_preco_div"].sum())
 ref = ref.drop(columns=["_preco_div", "_ord_col"])
 colecoes = list(dict.fromkeys(ref["Coleção"]))
 n_sem_orig = int(ref["Preço original (R$)"].isna().sum())
+n_fonte = ref["Fonte do preço original"].value_counts().to_dict()
 
 resumo = (ref.groupby("Coleção", sort=False)
           .agg(**{"Referências": ("Referência", "count"),
@@ -223,15 +175,12 @@ notas = pd.DataFrame([
     ("Referência", "Produto sem referência no cadastro aparece como 'SKU <código>' (um por SKU)."),
     ("Preço atual", "Preço de tabela de hoje no Microvix (fato_estoque.preco_venda). A remarcação é feita no cadastro."
                     + (f" {n_div} referência(s) têm mais de um preço entre lojas/SKUs: mostrado o maior." if n_div else "")),
-    ("Preço original", "Maior preço de tabela já registrado para a referência no Microvix (vendas e entradas de "
-                       "compra desde 30/06/2026). Se o produto foi remarcado antes do Microvix, o original é o preço "
-                       "de julho e o desconto real é maior que o mostrado."
-                       + (f" {n_sem_orig} referência(s) sem registro de preço: original e desconto em branco."
+    ("Preço original", f"dim_produto.preco_original. 'Corrigido' ({n_fonte.get('Corrigido', 0)} referências): preço "
+                       "informado em ref/precos_originais.csv. 'Microvix' ({}): maior preço de tabela registrado "
+                       "nas vendas e entradas de compra desde 30/06/2026; se o produto foi remarcado antes disso, o "
+                       "desconto real é maior que o mostrado.".format(n_fonte.get("Microvix", 0))
+                       + (f" {n_sem_orig} referência(s) sem preço: original e desconto em branco."
                           if n_sem_orig else "")),
-    ("Correção de preços", (f"Preço original substituído pela aba 'Preço correto' da planilha "
-                            f"{Path(args.precos).name} em {n_corr} referências, "
-                            f"{n_alt} com valor diferente do Microvix. As demais ficam com o do Microvix "
-                            f"(coluna 'Fonte do preço original').") if args.precos else "Nenhuma (só Microvix)."),
     ("% de desconto", "1 − preço atual ÷ preço original (0% quando o atual não é menor)."),
 ], columns=["Item", "Descrição"])
 escrever(ws, notas, 3)
@@ -241,7 +190,7 @@ for (c,) in ws.iter_rows(min_row=4, min_col=2, max_col=2):
 wb.save(XLSX)
 print(f"Excel: {XLSX}")
 print(f"{len(ref)} referências · {len(colecoes)} coleções · {int(ref['Estoque na rede (peças)'].sum())} peças"
-      + (f" · {n_sem_orig} sem preço original" if n_sem_orig else ""))
+      + f" · preço original: {n_fonte}" + (f" · {n_sem_orig} sem preço original" if n_sem_orig else ""))
 
 # ---------- PDF: A4 retrato, uma faixa por coleção ----------
 if args.sem_pdf:
@@ -262,8 +211,7 @@ ws = wb.active
 ws.title = "Referencias"
 ws["A1"] = (f"{len(ref)} referências em {len(colecoes)} coleções anteriores ({COLECAO_ATUAL} fora) · 1 a {MAX} peças na rede · "
             f"estoque da carga de {DATA_REF:%d/%m/%Y}")
-ws["A2"] = (("Original = preço correto da planilha de correção (ou, sem correção, o maior registrado no Microvix). "
-             if args.precos else "Original = maior preço de tabela registrado no Microvix (desde 30/06/2026). ") +
+ws["A2"] = ("Original = preço corrigido (ref/precos_originais.csv) ou, sem correção, o maior registrado no Microvix. "
             "Desconto = 1 − atual ÷ original. Estoque = soma de todas as lojas.")
 for j, col in enumerate(COLS_PDF, start=1):
     c = ws.cell(3, j, col)

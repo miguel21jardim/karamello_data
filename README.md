@@ -130,6 +130,13 @@ validação usa os balanços do próprio Microvix (aba "Balanços").
 - `categorias.csv`: de-para de setor/linha para categoria/subcategoria.
 - `tamanhos.csv`: padronização, grupo e ordem dos tamanhos.
 - `cores.csv`: de-para da cor do cadastro para a família de cor (usado no dashboard).
+- `precos_originais.csv`: preço original (cheio) por referência, corrigido à mão (`referencia`, `preco_original`,
+  `origem`, `atualizado_em`). No Microvix muitas peças antigas já entraram com preço remarcado, então o maior
+  preço registrado lá não é o original. O `transform.py` leva isso para `dim_produto.preco_original`: usa o
+  preço deste arquivo e, se a referência não estiver aqui, o maior preço de tabela das vendas e entradas de compra
+  no Microvix (desde 30/06/2026). A coluna `fonte_preco_original` diz de onde veio (`Corrigido` ou `Microvix`).
+  Desconto de uma peça = `1 − fato_estoque.preco_venda ÷ dim_produto.preco_original`. Referência repetida no
+  arquivo faz o `transform.py` parar com erro; referência que não existe no cadastro aparece nas pendências.
 - `ModeloImportacaoCliente.xlsx`: modelo de importação de clientes do Microvix.
 
 ## Como rodar

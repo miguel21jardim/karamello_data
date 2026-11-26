@@ -16,19 +16,18 @@ from .saldo import FLUXOS
 # Produto e coleção (mesmas regras do gold.py)
 # ---------------------------------------------------------------------------
 def ler_produtos(con) -> pd.DataFrame:
-    """dim_produto + id_colecao e linha da raw (gold.py faz o mesmo em prod_extra)."""
+    """dim_produto (com id_colecao já corrigido) + linha da raw (gold.py faz o mesmo em prod_extra)."""
     raw = (C.RAW / "LinxProdutos").as_posix()
     return con.sql(f"""
     with extra as (
         select try_cast(cod_produto as bigint)                         as cod_produto,
-               try_cast(id_colecao as integer)                         as id_colecao,
                coalesce(nullif(trim(desc_linha), ''), '(sem linha)')   as linha
         from read_parquet('{raw}/**/*.parquet', union_by_name = true)
         qualify row_number() over (partition by cod_produto
                                    order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
     )
     select p.cod_produto, coalesce(p.referencia, '(sem referência)') as referencia, p.nome, p.cor,
-           p.tamanho, p.ordem_tamanho, p.categoria, p.subcategoria, p.colecao, x.id_colecao, x.linha
+           p.tamanho, p.ordem_tamanho, p.categoria, p.subcategoria, p.colecao, p.id_colecao, x.linha
     from read_parquet('{(C.CURATED / "dim_produto.parquet").as_posix()}') p
     left join extra x using (cod_produto)
     """).df()

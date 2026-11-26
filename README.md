@@ -137,6 +137,13 @@ validação usa os balanços do próprio Microvix (aba "Balanços").
   no Microvix (desde 30/06/2026). A coluna `fonte_preco_original` diz de onde veio (`Corrigido` ou `Microvix`).
   Desconto de uma peça = `1 − fato_estoque.preco_venda ÷ dim_produto.preco_original`. Referência repetida no
   arquivo faz o `transform.py` parar com erro; referência que não existe no cadastro aparece nas pendências.
+- `colecoes_corrigidas.csv`: coleção corrigida à mão por referência (`referencia`, `colecao`, `motivo`,
+  `atualizado_em`), enquanto o cadastro do Microvix não é acertado. O `transform.py` aplica a correção em
+  `dim_produto.colecao` e `dim_produto.id_colecao` (o id da coleção de destino no Microvix), guarda o valor original
+  em `colecao_microvix` e marca `fonte_colecao` (`Corrigido` ou `Microvix`). Todos os leitores do `id_colecao`
+  (detecção da coleção atual no `gold.py`, ciclo de vida, dashboard e ad hoc) usam o da `dim_produto`. Referência
+  repetida ou coleção de destino que não existe no Microvix faz o `transform.py` parar com erro. Quando o Microvix for
+  corrigido, a pendência "correção de coleção já igual ao Microvix" avisa que a linha pode sair do arquivo.
 - `ModeloImportacaoCliente.xlsx`: modelo de importação de clientes do Microvix.
 
 ## Como rodar

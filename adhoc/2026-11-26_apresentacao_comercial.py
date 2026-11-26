@@ -10,6 +10,7 @@ Pedido (26/11/2026): montar a base de uma apresentação em PowerPoint. Um bloco
 
 Escopo combinado:
 - Coleção atual (regra do gold.py: maior id_colecao entre as que venderam nos últimos 30 dias).
+  Coleção e id_colecao vêm da dim_produto, com as correções de ref/colecoes_corrigidas.csv.
   O bloco 3 compara a coleção com as demais, então usa todas.
 - Rede toda (7 lojas, Matriz incluída). Período: desde a primeira venda da base (01/07/2026) até o
   último dia com venda. O mês corrente é parcial.
@@ -52,7 +53,7 @@ ap.add_argument("--top", type=int, default=20, help="tamanho do ranking de produ
 args = ap.parse_args()
 
 DADOS = Path(args.dados)
-CUR, RAW = DADOS / "curated", DADOS / "raw"
+CUR = DADOS / "curated"
 SAIDA = Path(args.saida)
 SAIDA.mkdir(parents=True, exist_ok=True)
 MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
@@ -61,23 +62,15 @@ con = duckdb.connect()
 for t in ["fato_vendas", "fato_estoque", "dim_produto"]:
     con.sql(f"create view {t} as select * from read_parquet('{(CUR / t).as_posix()}.parquet')")
 con.sql(f"create view cores as select * from read_csv('{(RAIZ / 'ref' / 'cores.csv').as_posix()}', header = true)")
-con.sql(f"""
-create view prod_extra as
-select try_cast(cod_produto as bigint) as cod_produto, try_cast(id_colecao as integer) as id_colecao
-from read_parquet('{(RAW / 'LinxProdutos').as_posix()}/**/*.parquet', union_by_name = true)
-qualify row_number() over (partition by cod_produto
-                           order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
-""")
-
 DATA_INI, DATA_REF = con.execute("select min(data), max(data) from fato_vendas").fetchall()[0]
 if args.colecao:
     COLECAO = args.colecao.strip()
 else:
     COLECAO = con.execute(f"""
     select p.colecao from fato_vendas f
-    join dim_produto p using (cod_produto) join prod_extra x using (cod_produto)
+    join dim_produto p using (cod_produto)
     where f.data >= DATE '{DATA_REF - dt.timedelta(days=29)}' and p.colecao is not null
-    order by x.id_colecao desc nulls last limit 1""").fetchall()[0][0]
+    order by p.id_colecao desc nulls last limit 1""").fetchall()[0][0]
 print(f"Coleção: {COLECAO} · vendas de {DATA_INI:%d/%m/%Y} a {DATA_REF:%d/%m/%Y}")
 
 

@@ -7,7 +7,8 @@ e % de desconto. Entrega em Excel e em PDF.
 Escopo combinado:
 - Fonte: fato_estoque (saldo atual da última carga) + dim_produto.
 - Todas as coleções, menos a atual (regra do gold.py: maior id_colecao entre as que venderam nos últimos
-  30 dias; pedido de 23/11). Todas as lojas, inclusive a Matriz.
+  30 dias; pedido de 23/11).
+- Lojas: todas menos a Matriz (pedido de 26/11: o estoque da Matriz não entra; --com-matriz volta a somá-lo).
 - Estoque da referência = soma dos SKUs com saldo positivo em todas as lojas (cores e tamanhos somados).
   Entram as referências com 1 a 10 peças.
 - Preço atual = preço de tabela de hoje (fato_estoque.preco_venda); se houver mais de um, o maior.
@@ -45,6 +46,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--dados", default=str(RAIZ / "data"), help="pasta data/ do pipeline")
 ap.add_argument("--saida", default=str(ADHOC / "saidas"), help="pasta das saídas")
 ap.add_argument("--max", type=int, default=10, help="estoque máximo da referência na rede")
+ap.add_argument("--com-matriz", action="store_true", help="soma também o estoque da Matriz (loja 1)")
 ap.add_argument("--sem-pdf", action="store_true")
 args = ap.parse_args()
 
@@ -54,9 +56,10 @@ SAIDA = Path(args.saida)
 SAIDA.mkdir(parents=True, exist_ok=True)
 XLSX, PDF = SAIDA / f"{NOME}.xlsx", SAIDA / f"{NOME}.pdf"
 MAX = args.max
+LOJAS_TXT = "inclusive a Matriz" if args.com_matriz else "sem a Matriz"
 
 con = duckdb.connect()
-for t in ["fato_vendas", "fato_estoque", "dim_produto"]:
+for t in ["fato_vendas", "fato_estoque", "dim_produto", "dim_loja"]:
     con.sql(f"create view {t} as select * from read_parquet('{(CUR / t).as_posix()}.parquet')")
 con.sql(f"""
 create view prod_extra as
@@ -79,7 +82,8 @@ with sku as (
     select coalesce(p.referencia, 'SKU ' || e.cod_produto) as referencia, p.nome, p.colecao, x.id_colecao,
            e.estoque, e.preco_venda, p.preco_original, p.fonte_preco_original
     from fato_estoque e join dim_produto p using (cod_produto) left join prod_extra x using (cod_produto)
-    where e.estoque > 0 and p.colecao is distinct from $c
+    join dim_loja l using (cnpj)
+    where e.estoque > 0 and p.colecao is distinct from $c and ($com_matriz or l.codigo_loja <> 1)
 )
 select coalesce(colecao, '(sem coleção)')     as "Coleção",
        referencia                             as "Referência",
@@ -96,7 +100,7 @@ from sku
 group by colecao, referencia
 having sum(estoque) between 1 and $max
 order by _ord_col nulls last, "Coleção", "Referência"
-""", {"max": MAX, "c": COLECAO_ATUAL}).df()
+""", {"max": MAX, "c": COLECAO_ATUAL, "com_matriz": args.com_matriz}).df()
 
 n_div = int(ref["_preco_div"].sum())
 ref = ref.drop(columns=["_preco_div", "_ord_col"])
@@ -125,7 +129,7 @@ FILL_TOT = PatternFill("solid", fgColor=LILAS)
 FMT = {"Estoque na rede (peças)": "#,##0", "Referências": "#,##0", "Peças": "#,##0",
        "Referências com desconto": "#,##0", "Preço original (R$)": "R$ #,##0.00",
        "Preço atual (R$)": "R$ #,##0.00", "% de desconto": "0%", "Desconto médio": "0%"}
-NOTA = (f"Referências com 1 a {MAX} peças em estoque somando todas as lojas · coleção atual ({COLECAO_ATUAL}) fora · estoque da última carga "
+NOTA = (f"Referências com 1 a {MAX} peças em estoque somando as lojas ({LOJAS_TXT}) · coleção atual ({COLECAO_ATUAL}) fora · estoque da última carga "
         f"(vendas até {DATA_REF:%d/%m/%Y}) · gerado em {dt.date.today():%d/%m/%Y}")
 
 
@@ -169,7 +173,7 @@ ws.row_dimensions[4].height = 30
 ws = wb.create_sheet("Notas")
 ws["A1"], ws["A1"].font = "Notas e regras", F_TIT
 notas = pd.DataFrame([
-    ("Estoque na rede", f"Soma dos SKUs com saldo positivo em todas as lojas (inclusive a Matriz), cores e tamanhos "
+    ("Estoque na rede", f"Soma dos SKUs com saldo positivo nas lojas ({LOJAS_TXT}), cores e tamanhos "
                         f"somados. Entram as referências com 1 a {MAX} peças. SKUs com saldo negativo ficam de fora."),
     ("Coleções", f"Todas, menos a atual ({COLECAO_ATUAL}). Ordem: da mais antiga para a mais nova."),
     ("Referência", "Produto sem referência no cadastro aparece como 'SKU <código>' (um por SKU)."),
@@ -209,10 +213,10 @@ SEM_VALOR = "—"
 wb = Workbook()
 ws = wb.active
 ws.title = "Referencias"
-ws["A1"] = (f"{len(ref)} referências em {len(colecoes)} coleções anteriores ({COLECAO_ATUAL} fora) · 1 a {MAX} peças na rede · "
+ws["A1"] = (f"{len(ref)} referências em {len(colecoes)} coleções anteriores ({COLECAO_ATUAL} fora) · 1 a {MAX} peças ({LOJAS_TXT}) · "
             f"estoque da carga de {DATA_REF:%d/%m/%Y}")
 ws["A2"] = ("Original = preço corrigido (ref/precos_originais.csv) ou, sem correção, o maior registrado no Microvix. "
-            "Desconto = 1 − atual ÷ original. Estoque = soma de todas as lojas.")
+            f"Desconto = 1 − atual ÷ original. Estoque = soma das lojas ({LOJAS_TXT}).")
 for j, col in enumerate(COLS_PDF, start=1):
     c = ws.cell(3, j, col)
     c.font, c.fill = F_CAB, FILL_CAB

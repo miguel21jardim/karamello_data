@@ -215,7 +215,7 @@ ws = wb.active
 ws.title = "Referencias"
 ws["A1"] = (f"{len(ref)} referências em {len(colecoes)} coleções anteriores ({COLECAO_ATUAL} fora) · 1 a {MAX} peças ({LOJAS_TXT}) · "
             f"estoque da carga de {DATA_REF:%d/%m/%Y}")
-ws["A2"] = ("Original = preço corrigido (ref/precos_originais.csv) ou, sem correção, o maior registrado no Microvix. "
+ws["A2"] = ("Original = preço corrigido ou, sem correção, o maior registrado no Microvix. "
             f"Desconto = 1 − atual ÷ original. Estoque = soma das lojas ({LOJAS_TXT}).")
 for j, col in enumerate(COLS_PDF, start=1):
     c = ws.cell(3, j, col)

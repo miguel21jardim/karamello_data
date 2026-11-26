@@ -53,6 +53,22 @@ con.sql("create view ref_precos as select * from read_csv('ref/precos_originais.
 _dup = con.sql("select referencia from ref_precos group by all having count(*) > 1").fetchall()
 if _dup:   # referência repetida duplicaria os SKUs na dim_produto
     raise SystemExit(f"ref/precos_originais.csv: referência repetida: {', '.join(r[0] for r in _dup)}")
+# coleção corrigida à mão por referência, enquanto o cadastro do Microvix não é acertado
+con.sql("create view ref_colecoes as select trim(referencia) as referencia, trim(colecao) as colecao "
+        "from read_csv('ref/colecoes_corrigidas.csv', all_varchar = true)")
+_dup = con.sql("select referencia from ref_colecoes group by all having count(*) > 1").fetchall()
+if _dup:
+    raise SystemExit(f"ref/colecoes_corrigidas.csv: referência repetida: {', '.join(r[0] for r in _dup)}")
+# id de cada coleção no Microvix (a coleção de destino da correção precisa existir lá)
+con.sql("""
+create view colecao_ids as
+select trim(desc_colecao) as colecao, max(try_cast(id_colecao as integer)) as id_colecao
+from prod where nullif(trim(desc_colecao), '') is not null group by all
+""")
+_sem_id = con.sql("select distinct colecao from ref_colecoes anti join colecao_ids using (colecao)").fetchall()
+if _sem_id:
+    raise SystemExit("ref/colecoes_corrigidas.csv: coleção que não existe no cadastro do Microvix: "
+                     + ", ".join(r[0] for r in _sem_id))
 
 # ---------- 3. Fato de vendas (grão: item do documento) ----------
 # Regra de venda (validada no check.py):
@@ -155,7 +171,11 @@ select
     coalesce(try_cast(t.ordem as integer), 998)           as ordem_tamanho,
     coalesce(c.categoria, 'Não mapeado')                  as categoria,
     coalesce(c.subcategoria, trim(p.desc_linha))          as subcategoria,
-    trim(p.desc_colecao)                                  as colecao,
+    coalesce(rc.colecao, trim(p.desc_colecao))            as colecao,
+    case when rc.referencia is not null then ci.id_colecao
+         else try_cast(p.id_colecao as integer) end       as id_colecao,
+    case when rc.referencia is not null then 'Corrigido' else 'Microvix' end as fonte_colecao,
+    trim(p.desc_colecao)                                  as colecao_microvix,
     trim(p.desc_marca)                                    as marca,
     coalesce(c.revisar_cadastro, 'S')                     as revisar_cadastro,
     coalesce(try_cast(rp.preco_original as double), pm.preco) as preco_original,
@@ -166,6 +186,8 @@ left join ref_tamanhos   t on t.tamanho_original = p.tam_orig
 left join ref_categorias c on c.desc_setor = trim(p.desc_setor) and c.desc_linha = trim(p.desc_linha)
 left join ref_precos    rp on trim(rp.referencia) = trim(p.referencia)
 left join preco_microvix pm on pm.referencia = trim(p.referencia)
+left join ref_colecoes  rc on rc.referencia = trim(p.referencia)
+left join colecao_ids   ci on ci.colecao = rc.colecao
 """)
 
 con.sql("""
@@ -222,6 +244,12 @@ select 'produto com tamanho fora do de-para', count(*) from dim_produto where gr
 union all
 select 'referência de ref/precos_originais.csv fora do cadastro', count(*)
 from ref_precos r anti join dim_produto p on p.referencia = trim(r.referencia)
+union all
+select 'referência de ref/colecoes_corrigidas.csv fora do cadastro', count(*)
+from ref_colecoes r anti join dim_produto p using (referencia)
+union all
+select 'correção de coleção já igual ao Microvix (pode sair do csv)', count(distinct referencia)
+from dim_produto where fonte_colecao = 'Corrigido' and colecao = colecao_microvix
 union all
 select 'estoque negativo (produto x loja)', count(*) from fato_estoque where estoque < 0
 """).show()

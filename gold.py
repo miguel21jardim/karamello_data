@@ -58,11 +58,11 @@ con = duckdb.connect()
 for t in ["fato_vendas", "fato_entradas", "fato_estoque", "dim_produto", "dim_loja"]:
     con.sql(f"create view {t} as select * from read_parquet('{CUR / t}.parquet')")
 
-# id_colecao, dt_inclusao e desc_linha não estão na dim_produto: pega da raw (versão mais recente)
+# dt_inclusao e desc_linha não estão na dim_produto: pega da raw (versão mais recente).
+# O id_colecao vem da dim_produto, que já aplica as correções de ref/colecoes_corrigidas.csv.
 con.sql(f"""
 create view prod_extra as
 select try_cast(cod_produto as bigint)        as cod_produto,
-       try_cast(id_colecao as integer)        as id_colecao,
        try_cast(dt_inclusao as timestamp)     as dt_inclusao,
        coalesce(nullif(trim(desc_linha), ''), '(sem linha)') as linha
 from read_parquet('{RAW}/LinxProdutos/**/*.parquet', union_by_name = true)
@@ -79,11 +79,11 @@ DATA_INI_JANELA = DATA_REF - dt.timedelta(days=JANELA_DIAS - 1)
 # ---------------------------------------------------------------------
 print("\n== Coleções com venda nos últimos 30 dias ==")
 con.sql(f"""
-select p.colecao, x.id_colecao, sum(f.quantidade) as pecas_30d,
+select p.colecao, p.id_colecao, sum(f.quantidade) as pecas_30d,
        min(x.dt_inclusao)::date as primeira_inclusao
 from fato_vendas f join dim_produto p using (cod_produto) join prod_extra x using (cod_produto)
 where f.data >= DATE '{DATA_INI_JANELA}'
-group by all order by x.id_colecao desc
+group by all order by p.id_colecao desc
 """).show()
 
 if args.colecao:
@@ -95,7 +95,7 @@ else:
     select p.colecao from fato_vendas f
     join dim_produto p using (cod_produto) join prod_extra x using (cod_produto)
     where f.data >= DATE '{DATA_INI_JANELA}' and p.colecao is not null
-    order by x.id_colecao desc nulls last limit 1
+    order by p.id_colecao desc nulls last limit 1
     """).fetchall()[0][0]
 print(f"Coleção usada: {COLECAO}  (para forçar outra: python gold.py --colecao \"NOME\")")
 

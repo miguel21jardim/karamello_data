@@ -1,4 +1,4 @@
-"""Camada de dados do dashboard: lê data/curated (e o id da coleção na raw) e aplica os filtros.
+"""Camada de dados do dashboard: lê data/curated e aplica os filtros.
 
 Somente leitura. A base é pequena (milhares de linhas), então tudo é carregado uma vez em pandas,
 com cache de 10 minutos, e os filtros são aplicados em memória.
@@ -12,7 +12,6 @@ import streamlit as st
 
 RAIZ = Path(__file__).resolve().parent.parent
 CUR = RAIZ / "data" / "curated"
-RAW = RAIZ / "data" / "raw"
 REF = RAIZ / "ref"
 JANELA_DIAS = 30  # mesma janela do gold.py para achar a coleção atual
 
@@ -51,7 +50,8 @@ def carregar():
                coalesce(p.grupo_tamanho, 'Outros')         as grupo_tamanho,
                coalesce(p.categoria, '(sem categoria)')    as categoria,
                coalesce(p.subcategoria, '(sem subcategoria)') as subcategoria,
-               coalesce(p.colecao, '(sem coleção)')        as colecao
+               coalesce(p.colecao, '(sem coleção)')        as colecao,
+               p.id_colecao
         from dim_produto p
         left join cores c on strip_accents(upper(trim(c.cor))) = strip_accents(upper(trim(p.cor)))
     """).df()
@@ -65,6 +65,9 @@ def carregar():
     produtos["nome"] = produtos.apply(sem_sufixo, axis=1)
     nomes = produtos.groupby("referencia")["nome"].apply(lambda s: nome_base(list(s))).rename("produto")
     produtos = produtos.drop(columns="nome").merge(nomes, on="referencia")
+    # ordem das coleções pelo id_colecao do Microvix (dim_produto, já com as correções de ref/)
+    id_col = produtos.groupby("colecao")["id_colecao"].max()
+    produtos = produtos.drop(columns="id_colecao")
 
     lojas = con.sql("select cnpj, loja from dim_loja").df()
 
@@ -81,18 +84,6 @@ def carregar():
         from read_parquet('{(CUR / 'fato_estoque.parquet').as_posix()}')
     """).df()
     estoque = estoque.merge(produtos, on="cod_produto", how="left").merge(lojas, on="cnpj", how="left")
-
-    # ordem das coleções pelo id_colecao do Microvix (não está na curated: vem da raw)
-    try:
-        ids = con.sql(f"""
-            select try_cast(cod_produto as bigint) as cod_produto, try_cast(id_colecao as integer) as id_colecao
-            from read_parquet('{(RAW / 'LinxProdutos').as_posix()}/**/*.parquet', union_by_name = true)
-            qualify row_number() over (partition by cod_produto
-                                       order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
-        """).df()
-        id_col = (produtos.merge(ids, on="cod_produto").groupby("colecao")["id_colecao"].max())
-    except duckdb.Error:
-        id_col = pd.Series(dtype=float)
 
     data_ref = vendas["data"].max()
     recentes = vendas.loc[vendas["data"] > data_ref - pd.Timedelta(days=JANELA_DIAS), "colecao"].dropna().unique()

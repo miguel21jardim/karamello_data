@@ -51,10 +51,8 @@ for t in ["fato_vendas", "fato_estoque", "dim_produto", "dim_loja"]:
     con.sql(f"create view {t} as select * from read_parquet('{(CUR / t).as_posix()}.parquet')")
 con.sql(f"""
 create view prod_extra as
-select try_cast(cod_produto as bigint) as cod_produto, try_cast(id_colecao as integer) as id_colecao
-from read_parquet('{(RAW / 'LinxProdutos').as_posix()}/**/*.parquet', union_by_name = true)
-qualify row_number() over (partition by cod_produto
-                           order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
+-- id_colecao da dim_produto: já aplica as correções de ref/colecoes_corrigidas.csv
+select cod_produto, id_colecao from read_parquet('{(CUR / 'dim_produto').as_posix()}.parquet')
 """)
 
 # preço de tabela original por referência: maior preco_tabela_epoca das vendas (S com tipo '', S ou V)

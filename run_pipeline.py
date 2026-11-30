@@ -39,6 +39,7 @@ ETAPAS = {
     "gold": ["gold.py"],
     "relatorio": ["relatorio_excel.py"],
     "estoque": ["estoque_historico.py"],
+    "transferencias": ["proposta_transferencia.py"],   # proposta de transferência entre lojas (Excel + PDF)
     "pdf": ["pdf_relatorios.py"],   # desligado por padrão (relatorios_pdf.yaml); termina sem fazer nada
 }
 # Etapas cuja falha interrompe o pipeline. As demais (relatórios) são independentes entre si:

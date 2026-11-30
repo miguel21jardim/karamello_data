@@ -32,6 +32,7 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 | `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio. |
 | `pdf_relatorios.py` | PDF opcional dos relatórios de ranking e de cobertura para imprimir e mandar por WhatsApp (LibreOffice headless). Desligado por padrão; ver [PDF dos relatórios](#pdf-dos-relatórios-opcional). |
 | `estoque_historico.py` | Histórico de estoque: livro-razão de movimentações, saldo diário reconstruído, validação contra o Microvix e ciclo de vida dos produtos. Lógica em `estoque/`, regras e limiares em `estoque/config.py`. Detalhes na seção [Histórico de estoque e ciclo de vida](#histórico-de-estoque-e-ciclo-de-vida). |
+| `proposta_transferencia.py` | Proposta de transferência entre lojas (pedido T1 v2): quais peças saem de qual loja e vão para qual, em Excel e PDF. Lógica em `transferencias/`, parâmetros em `transferencias.yaml`. Detalhes na seção [Proposta de transferência entre lojas](#proposta-de-transferência-entre-lojas). |
 | `dashboards/` | Dashboard de performance de produto (Streamlit): produtos, tamanhos, categorias e cores. Abrir com `dashboardsbrir_dashboard.bat`. Detalhes em `dashboards/README.md`. |
 | `check.py` | Conferência rápida da camada raw (usada para validar as regras de venda). |
 | `conferir_referencia.py` | Diagnóstico de estoque de uma referência por variação e loja. Uso: `python conferir_referencia.py 012127` |
@@ -124,6 +125,55 @@ desconhecida e idade/tempo parado são um mínimo.
 extraídas. Hoje não existe `N` nem `C` nos dados, então o `baixar_estoque` não muda nada. Como inventário, a
 validação usa os balanços do próprio Microvix (aba "Balanços").
 
+## Proposta de transferência entre lojas
+
+Pedido T1 v2. Responde, a cada rodada: para cada referência, onde sobra e onde falta, e quantas peças mover,
+respeitando o ranking das lojas e sem deixar produto parado em loja que não vende. A proposta é para
+aprovação (Miguel e Diretora de Estilo); o lançamento no Microvix fica com a operação.
+
+```bash
+python proposta_transferencia.py           # Excel + PDFs
+python proposta_transferencia.py --sem-pdf # só o Excel
+run_pipeline.bat --so transferencias
+python -m unittest tests.test_transferencias -v
+```
+
+Saída em `data/gold/transferencias/` (com data, para guardar o histórico das rodadas; no mesmo dia sobrescreve):
+
+| Arquivo | Para quem | Conteúdo |
+|---|---|---|
+| `proposta_transferencia_AAAA-MM-DD.xlsx` | Miguel / operação | Resumo, Proposta (SKU x origem x destino), Separação por origem, Sobras sem destino, Falta sem solução, Ranking de produtos, Dados ruins, Notas (regras, critérios de aceite e parâmetros) |
+| `proposta_transferencia_AAAA-MM-DD.pdf` | gestão | Resumo com gráfico da Cobertura antes x depois, Proposta por SKU, Sobras (por referência x loja) e Falta sem solução |
+| `separacao_por_loja_AAAA-MM-DD.pdf` | operação | Lista de separação, uma loja de origem por página, com coluna para marcar |
+
+Código de saída: `0` ok, `1` erro, `3` algum critério de aceite automático falhou (os arquivos são gravados
+mesmo assim; ver a aba Notas).
+
+**Regras** (Anexo T1 v2; limites em `transferencias.yaml`):
+
+- **Nível de cálculo:** referência x loja (cores e tamanhos somados). A venda por SKU x loja é esparsa demais;
+  um SKU sem venda numa loja onde a referência vende não faz da loja doadora. Cor e tamanho só entram na escolha
+  das peças: primeiro o SKU que o destino não tem, depois o que ele tem menos; empate pelo SKU mais vendido na rede.
+- **Demanda diária** = peças líquidas dos últimos 30 dias ÷ 30. Loja física sem estoque e sem venda na referência
+  recebe a **demanda estimada** = demanda das lojas físicas na referência × participação da loja nas vendas.
+- **Cobertura** = (saldo + em trânsito para a loja) ÷ demanda diária. Transferência enviada há até 7 dias sem
+  entrada conta como estoque do destino; mais antiga vai para Dados ruins e o SKU sai da proposta nas duas pontas.
+- **Ranking de lojas:** lojas físicas por peças vendidas em 30 dias, todas as coleções (Matriz fora).
+  **Ranking de produtos:** referências por peças vendidas na rede, geral e na coleção; ordena a proposta (R8).
+- **Doadora:** Cobertura > 45 dias ou **peça parada** (estoque > 0 e sem venda na loja há mais de 30 dias).
+  **Receptora:** loja física com Cobertura < 20 dias (inclui zerada) e com demanda (real ou estimada).
+- **R1** quem cede primeiro: Matriz; depois peça parada e, por fim, excesso, sempre da loja mais baixa para a mais
+  alta do ranking. **R2** quem recebe: da loja mais alta para a mais baixa. **R3** a receptora vai até 40 dias; o
+  excesso cede o que passa de 40 dias; a peça parada pode sair toda; a Matriz cede todo o saldo (decisão de
+  30/11/2026: o e-commerce pode ficar sem estoque). **R4** peça nunca desce no ranking, exceto peça parada indo
+  para loja que vende a referência. **R5** fica de fora: referência com primeira entrada na rede há menos de 7 dias,
+  saldo negativo, transferência sem par, loja física que recebeu a referência há menos de 14 dias (não cede) e
+  devolução para quem enviou a referência nos últimos 30 dias. **R6** peça parada sem receptora vai para Sobras.
+- **Critérios de aceite** (aba Notas, calculados a cada rodada): somas Resumo = Proposta = Separação, nenhuma
+  origem negativa, nenhuma linha violando R4/R5, estoque igual ao `fato_estoque`, Cobertura mais perto do alvo,
+  conferência com a seção 5 do pedido (bloco `conferencia` do yaml) e ordem de grandeza. O teste de mesa
+  (10 linhas com o `conferir_referencia.py`) é manual.
+
 ## Tabelas de referência (`ref/`)
 
 - `lojas.csv`: código e nome de cada loja por CNPJ.
@@ -158,7 +208,7 @@ copy config.example.yaml config.yaml    # depois preencha a chave e os CNPJs
 Rotina de atualização (tudo de uma vez, com log em `logs/`):
 
 ```bash
-run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio -> estoque -> pdf
+run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio -> estoque -> transferencias -> pdf
 run_pipeline.bat --a-partir transform  # retoma a partir de uma etapa
 run_pipeline.bat --so gold             # roda só uma etapa
 ```

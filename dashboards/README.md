@@ -8,6 +8,9 @@ Dashboard de performance de produto feito em **Streamlit**. Ele lê `data/curate
 Dê dois cliques em `dashboards\abrir_dashboard.bat`. O navegador abre em `http://localhost:8501`.
 A janela preta é o servidor do dashboard: deixe aberta enquanto usa e feche para encerrar.
 
+No Linux, rode `./dashboards/abrir_dashboard.sh` (de qualquer pasta). O navegador abre no mesmo endereço;
+deixe o terminal aberto enquanto usa e encerre com Ctrl+C.
+
 Pela linha de comando, a partir da raiz do repositório, com a `.venv` ativa:
 
 ```bash

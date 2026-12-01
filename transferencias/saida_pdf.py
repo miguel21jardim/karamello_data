@@ -24,20 +24,20 @@ FAIXA = PatternFill("solid", fgColor="F3EEF7")
 
 COLS_PROPOSTA = {   # coluna do Excel -> (rótulo no PDF, largura, alinhamento)
     LOJAS: {
-        "Posição no ranking (geral)": ("Rank", 6, "centro"),
+        "Referência": ("Ref.", 9, "centro"),
         "Loja de origem": ("Origem", 11, None), "Loja de destino": ("Destino", 11, None),
-        "Referência": ("Ref.", 9, "centro"), "Produto": ("Produto", 30, None),
+        "Produto": ("Produto", 30, None),
         "Cor": ("Cor", 15, None), "Tamanho": ("Tam.", 6, "centro"),
         "Peças a transferir": ("Peças", 7, "centro"),
-        "Origem antes (SKU)": ("Origem antes", 8, "centro"), "Origem depois (SKU)": ("Origem depois", 8, "centro"),
-        "Destino antes (SKU)": ("Destino antes", 8, "centro"),
+        "Origem antes (SKU)": ("Origem antes", 8, "centro"), "Destino antes (SKU)": ("Destino antes", 8, "centro"),
+        "Origem depois (SKU)": ("Origem depois", 8, "centro"),
         "Destino depois (SKU)": ("Destino depois", 8, "centro"),
         "Vendas 30d origem (SKU)": ("Vendas 30d origem", 8, "centro"),
         "Vendas 30d destino (SKU)": ("Vendas 30d destino", 8, "centro"),
     },
     "matriz": {
-        "Posição no ranking (geral)": ("Rank", 6, "centro"), "Loja de destino": ("Destino", 11, None),
-        "Referência": ("Ref.", 9, "centro"), "Produto": ("Produto", 32, None),
+        "Referência": ("Ref.", 9, "centro"), "Loja de destino": ("Destino", 11, None),
+        "Produto": ("Produto", 32, None),
         "Cor": ("Cor", 15, None), "Tamanho": ("Tam.", 6, "centro"),
         "Peças a transferir": ("Peças", 7, "centro"),
         "Matriz antes (SKU)": ("Matriz antes", 8, "centro"), "Matriz depois (SKU)": ("Matriz depois", 8, "centro"),
@@ -167,13 +167,13 @@ def _pdf(rel: Relatorio, ent: Entrega, pasta: Path, agora: dt.datetime) -> Path:
     if rel.chave == LOJAS:
         grupo, outra = "Loja de origem", "Loja de destino"
         cols_sep = [("Destino", 13, None), ("Referência", 11, "centro"), ("Produto", 38, None), ("Cor", 18, None),
-                    ("Tamanho", 9, "centro"), ("SKU", 9, "centro"), ("Quantidade", 10, "centro"),
-                    ("Separado (✓)", 10, "centro")]
+                    ("Tamanho", 9, "centro"), ("SKU", 9, "centro"), ("Quantidade", 13, "centro"),
+                    ("Separado (✓)", 13, "centro")]
     else:
         grupo, outra = "Loja de destino", None
         cols_sep = [("Referência", 11, "centro"), ("Produto", 42, None), ("Cor", 20, None),
-                    ("Tamanho", 9, "centro"), ("SKU", 9, "centro"), ("Quantidade", 10, "centro"),
-                    ("Separado (✓)", 10, "centro")]
+                    ("Tamanho", 9, "centro"), ("SKU", 9, "centro"), ("Quantidade", 13, "centro"),
+                    ("Separado (✓)", 13, "centro")]
     for loja, g in rel.separacao.groupby(grupo, sort=False):
         g = g.drop(columns=grupo)
         if outra:

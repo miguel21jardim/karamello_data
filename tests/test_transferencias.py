@@ -1,4 +1,4 @@
-"""Testes das regras da proposta de transferência (pedido T1 v2), com dados sintéticos.
+"""Testes das regras da proposta de transferência (pedido T1 v3.1), com dados sintéticos.
 
 Rodar da raiz do repositório:
     python -m unittest tests.test_transferencias -v
@@ -8,12 +8,13 @@ import sys
 import unittest
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import proposta_transferencia as PT  # noqa: E402
 from transferencias import alocacao as A  # noqa: E402
+from transferencias import base as B  # noqa: E402
 from transferencias import regras as R  # noqa: E402
 from transferencias.config import Parametros  # noqa: E402
 
@@ -21,7 +22,7 @@ HOJE = dt.date(2026, 11, 30)
 MAT, ME, CX, TJ = "M", "ME", "CX", "TJ"   # Matriz, Méier (1º), Caxias (2º), Tijuca (3º)
 LOJAS = pd.DataFrame({"cnpj": [MAT, ME, CX, TJ], "codigo_loja": [1, 5, 3, 7],
                       "loja": ["Matriz", "Méier", "Caxias", "Tijuca"], "fisica": [False, True, True, True]})
-# referência X com 4 tamanhos; Y com 1
+# referência X com 4 tamanhos; Y com 1 (Y só fixa o ranking de lojas)
 PROD = pd.DataFrame({"cod_produto": [1, 2, 3, 4, 9], "referencia": ["X", "X", "X", "X", "Y"],
                      "nome": ["BLUSA X P", "BLUSA X M", "BLUSA X G", "BLUSA X GG", "SAIA Y"],
                      "cor": ["PRETO"] * 5, "tamanho": ["P", "M", "G", "GG", "U"],
@@ -47,190 +48,182 @@ def entradas(linhas):
                           "origem": o} for c, s, d, o in linhas])
 
 
+def transf(linhas):
+    """linhas: (origem, destino, cod_produto, dias_atras, qtd_saida, qtd_entrada)."""
+    return pd.DataFrame([{"cnpj_origem": o, "cnpj_destino": d, "documento": "1", "serie": "D", "cod_produto": s,
+                          "qtd_saida": float(qs), "data_saida": pd.Timestamp(HOJE) - pd.Timedelta(days=dias),
+                          "qtd_entrada": float(qe), "data_entrada": pd.NaT}
+                         for o, d, s, dias, qs, qe in linhas]).astype({"data_entrada": "datetime64[ns]"})
+
+
 SEM_TRANSF = pd.DataFrame(columns=["cnpj_origem", "cnpj_destino", "documento", "serie", "cod_produto",
                                    "qtd_saida", "data_saida", "qtd_entrada", "data_entrada"]).astype(
     {"qtd_saida": float, "qtd_entrada": float, "data_saida": "datetime64[ns]", "data_entrada": "datetime64[ns]"})
+ENT_VELHA = [(c, s, 100, "Implantação") for c in (MAT, ME, CX, TJ) for s in (1, 2, 3, 4, 9)]
+RANKING = [(ME, 9, 5, 60), (CX, 9, 5, 30), (TJ, 9, 5, 10)]   # Méier 60, Caxias 30, Tijuca 10 (referência Y)
 
 
-def rodar(v, e, ent, transf=SEM_TRANSF, p=None):
+def rodar(v, e, ent=None, tr=SEM_TRANSF, p=None, estoque_real=False):
     p = p or Parametros()
+    v = vendas(RANKING + v)
+    e = estoque(e)
+    ent = entradas(ENT_VELHA + (ent or []))
     jan = R.vendas_na_janela(v, HOJE, p.janela_venda_dias)
     rl = R.ranking_lojas(jan, LOJAS)
-    rp = R.ranking_produtos(jan, PROD)
-    tr, sp = R.pendencias_transferencia(transf, HOJE, p.dias_transito)
-    sku = R.estado_sku(e, tr, sp)
+    t_, sp = R.pendencias_transferencia(tr, HOJE, p.dias_transito)
+    sku = R.estado_sku(e, t_, sp)
     novas = R.referencias_novas(ent, PROD, HOJE, p.dias_peca_nova)
-    env = R.bloqueios_vai_e_volta(transf, PROD, HOJE, p.dias_anti_vai_e_volta)
-    est = R.estado_referencia(sku, v, ent, PROD, LOJAS, rl, HOJE, p, novas)
-    res = A.alocar(est, sku, PROD, rp, env, jan.groupby("cod_produto")["quantidade"].sum().to_dict(), p)
-    return est, res, sku
+    recem = R.recem_recebidas(ent, PROD, LOJAS, HOJE, p.dias_recem_recebida)
+    env = R.bloqueios_vai_e_volta(tr, PROD, HOJE, p.dias_anti_vai_e_volta)
+    t = R.tabela_sku(sku, jan, PROD, LOJAS, rl, novas, recem)
+    r1 = A.alocar_entre_lojas(t, env, p)
+    r2 = A.alocar_matriz(t, env, p, base=None if estoque_real else r1.depois)
+    return t, r1, r2
 
 
-def ranking_base():
-    """Méier 60 peças, Caxias 30, Tijuca 10 (referência Y), para fixar o ranking de lojas."""
-    return [(ME, 9, 5, 60), (CX, 9, 5, 30), (TJ, 9, 5, 10)]
-
-
-ENT_VELHA = [(c, s, 100, "Implantação") for c in (MAT, ME, CX, TJ) for s in (1, 2, 3, 4, 9)]
+def movs(r):
+    """{(origem, destino, sku): peças}."""
+    return {(o, d, s): int(q) for o, d, s, q in
+            zip(r.linhas["cnpj_origem"], r.linhas["cnpj_destino"], r.linhas["cod_produto"], r.linhas["pecas"])}
 
 
 class TestRegras(unittest.TestCase):
-    def test_arredondamento_meio_para_cima(self):
-        self.assertEqual(R.arred(2.5), 3)
-        self.assertEqual(R.arred(2.49), 2)
-
-    def test_cobertura(self):
-        c = R.cobertura([10, 5, 0], [0.5, 0, 0])
-        self.assertEqual(c[0], 20)
-        self.assertTrue(np.isinf(c[1]))
-        self.assertEqual(c[2], 0)
-
     def test_ranking_lojas_matriz_fora(self):
-        rl = R.ranking_lojas(vendas(ranking_base() + [(MAT, 9, 5, 999)]), LOJAS)
-        self.assertEqual(rl["loja"].tolist(), ["Méier", "Caxias", "Tijuca"])
-        self.assertEqual(rl["posicao"].tolist(), [1, 2, 3])
+        rl = R.ranking_lojas(vendas(RANKING + [(MAT, 9, 1, 500)]), LOJAS)
+        self.assertEqual(rl["cnpj"].tolist(), [ME, CX, TJ])
 
-    def test_ranking_produtos_empate_por_faturamento(self):
-        v = vendas([(ME, 1, 1, 5), (ME, 9, 1, 5)])
-        v.loc[v["cod_produto"] == 9, "valor_liquido"] = 999
-        rp = R.ranking_produtos(v, PROD).set_index("referencia")
-        self.assertEqual(rp.loc["Y", "pos_geral"], 1)
-        self.assertEqual(rp.loc["X", "pos_geral"], 2)
+    def test_teto_de_venda_minimo_1(self):
+        self.assertEqual(R.teto_venda([0, 1, 4]).tolist(), [1, 1, 4])
 
     def test_transito_conta_no_destino_e_sem_par_vira_dado_ruim(self):
-        t = pd.DataFrame([
-            {"cnpj_origem": TJ, "cnpj_destino": ME, "documento": "1", "serie": "D", "cod_produto": 1,
-             "qtd_saida": 2.0, "data_saida": pd.Timestamp(HOJE) - pd.Timedelta(days=3), "qtd_entrada": 0.0,
-             "data_entrada": pd.NaT},
-            {"cnpj_origem": TJ, "cnpj_destino": CX, "documento": "2", "serie": "D", "cod_produto": 2,
-             "qtd_saida": 1.0, "data_saida": pd.Timestamp(HOJE) - pd.Timedelta(days=20), "qtd_entrada": 0.0,
-             "data_entrada": pd.NaT}])
-        tr, sp = R.pendencias_transferencia(t, HOJE, 7)
-        self.assertEqual(tr.set_index(["cnpj", "cod_produto"])["transito"].to_dict(), {(ME, 1): 2})
+        tr = transf([(TJ, ME, 1, 3, 2, 0), (TJ, CX, 2, 20, 1, 0)])
+        t_, sp = R.pendencias_transferencia(tr, HOJE, 7)
+        self.assertEqual(t_.set_index(["cnpj", "cod_produto"])["transito"].to_dict(), {(ME, 1): 2})
         self.assertEqual(len(sp), 1)
-        sku = R.estado_sku(estoque([(TJ, 2, 3), (CX, 2, 0)]), tr, sp).set_index(["cnpj", "cod_produto"])
+        sku = R.estado_sku(estoque([(TJ, 2, 3), (CX, 2, 0)]), t_, sp).set_index(["cnpj", "cod_produto"])
         self.assertTrue(sku.loc[(TJ, 2), "bloqueado"])
         self.assertEqual(sku.loc[(TJ, 2), "transferivel"], 0)
-        self.assertEqual(sku.loc[(ME, 1), "estoque_cob"], 2)
+        self.assertEqual(sku.loc[(ME, 1), "atual"], 2)
 
 
-class TestAlocacao(unittest.TestCase):
-    def test_parada_desce_para_loja_de_cima_ate_o_alvo(self):
-        # Méier vende X (15 em 30d = 0,5/dia) e tem 2: precisa 40*0,5-2 = 18. Tijuca tem 6 parados.
-        v = vendas(ranking_base() + [(ME, 1, 3, 15)])
-        e = estoque([(ME, 1, 2), (TJ, 1, 1), (TJ, 2, 2), (TJ, 3, 2), (TJ, 4, 1)])
-        est, res, _ = rodar(v, e, entradas(ENT_VELHA))
-        tipos = est.set_index(["referencia", "loja"])["tipo"]
-        self.assertEqual(tipos[("X", "Tijuca")], R.PARADA)
-        self.assertEqual(tipos[("X", "Méier")], R.RECEPTORA)
-        self.assertEqual(res.linhas["pecas"].sum(), 6)            # Tijuca cede tudo
-        self.assertTrue((res.linhas["cnpj_destino"] == ME).all())
-        f = res.falta.set_index(["referencia", "cnpj"])["falta"]
-        self.assertEqual(int(f[("X", ME)]), 12)                  # 18 - 6
+class TestLojaLoja(unittest.TestCase):
+    def caso(self, o, d):
+        """Tijuca (3º) com O, Méier (1º) com D e Teto alto."""
+        e = [(TJ, 1, o)] + ([(ME, 1, d)] if d else [])
+        _, r1, _ = rodar([(ME, 1, 3, 20)], e)
+        return int(r1.linhas["pecas"].sum())
 
-    def test_matriz_cede_primeiro(self):
-        v = vendas(ranking_base() + [(ME, 1, 3, 15)])
-        e = estoque([(ME, 1, 2), (MAT, 1, 3), (TJ, 2, 30), (CX, 1, 10)])
-        est, res, _ = rodar(v, e, entradas(ENT_VELHA))
-        me = res.linhas[res.linhas["cnpj_destino"] == ME]
-        self.assertEqual(me.iloc[0]["cnpj_origem"], MAT)
-        self.assertEqual(me.groupby("cnpj_origem")["pecas"].sum().to_dict(), {MAT: 3, TJ: 15})
+    def test_exemplos_do_l2(self):
+        self.assertEqual(self.caso(5, 1), 2)
+        self.assertEqual(self.caso(3, 1), 1)
+        self.assertEqual(self.caso(2, 2), 0)
+        self.assertEqual(self.caso(1, 0), 0)
 
-    def test_r4_excesso_de_loja_de_cima_nao_desce(self):
-        # Méier com excesso de X; Tijuca vende X e está sem estoque: não pode receber do Méier.
-        v = vendas(ranking_base() + [(ME, 1, 3, 3), (TJ, 1, 3, 15)])
-        e = estoque([(ME, 1, 40)])
-        est, res, _ = rodar(v, e, entradas(ENT_VELHA))
-        self.assertEqual(est.set_index(["referencia", "loja"])["tipo"][("X", "Méier")], R.EXCESSO)
-        self.assertTrue(res.linhas.empty)
-        self.assertGreaterEqual(res.bloqueios["R4 sentido proibido"], 1)
+    def test_teto_de_venda_limita(self):
+        _, r1, _ = rodar([(ME, 1, 3, 2)], [(TJ, 1, 10)])
+        self.assertEqual(movs(r1), {(TJ, ME, 1): 2})
 
-    def test_r4_excecao_parada_em_cima_para_loja_que_vende(self):
-        v = vendas(ranking_base() + [(TJ, 1, 3, 15)])
-        e = estoque([(ME, 1, 4)])
-        est, res, _ = rodar(v, e, entradas(ENT_VELHA))
-        self.assertEqual(res.linhas["pecas"].sum(), 4)
-        self.assertTrue(res.linhas["excecao_r4"].all())
+    def test_destino_que_nao_vendeu_o_sku_nao_recebe(self):
+        _, r1, _ = rodar([(ME, 2, 3, 5)], [(TJ, 1, 10)])          # Méier vendeu o M, não o P
+        self.assertTrue(r1.linhas.empty)
 
-    def test_r3_excesso_cede_so_o_que_passa_do_alvo(self):
-        # Tijuca vende 3 em 30d (0,1/dia): alvo 4 peças; tem 10 -> cede 6.
-        v = vendas(ranking_base() + [(TJ, 1, 3, 3), (ME, 1, 3, 30)])
-        e = estoque([(TJ, 1, 10)])
-        est, res, _ = rodar(v, e, entradas(ENT_VELHA))
-        self.assertEqual(est.set_index(["referencia", "loja"])["oferta"][("X", "Tijuca")], 6)
-        self.assertEqual(res.linhas["pecas"].sum(), 6)
+    def test_nunca_desce_no_ranking(self):
+        _, r1, _ = rodar([(TJ, 1, 3, 5)], [(ME, 1, 10)])
+        self.assertTrue(r1.linhas.empty)
 
-    def test_r2_loja_mais_alta_atendida_primeiro(self):
-        v = vendas(ranking_base() + [(ME, 1, 3, 15), (CX, 1, 3, 15)])
-        e = estoque([(TJ, 1, 5)])
-        _, res, _ = rodar(v, e, entradas(ENT_VELHA))
-        self.assertEqual(res.linhas.groupby("cnpj_destino")["pecas"].sum().to_dict(), {ME: 5})
+    def test_maior_diferenca_primeiro(self):
+        _, r1, _ = rodar([(ME, 1, 3, 10)], [(CX, 1, 4), (TJ, 1, 6)])
+        self.assertEqual(movs(r1), {(TJ, ME, 1): 3})
 
-    def test_demanda_estimada_para_loja_sem_estoque(self):
-        # Caxias nunca teve X; a rede vende X: Caxias vira receptora pela participação dela.
-        v = vendas(ranking_base() + [(ME, 1, 3, 30)])
-        e = estoque([(ME, 1, 100), (TJ, 1, 10)])
-        est, _, _ = rodar(v, e, entradas(ENT_VELHA))
-        cx = est.set_index(["referencia", "loja"]).loc[("X", "Caxias")]
-        self.assertTrue(cx["demanda_estimada"])
-        self.assertAlmostEqual(cx["demanda"], 1.0 * 30 / 130, places=6)   # 30/30 x participação 30/130
-        self.assertEqual(cx["tipo"], R.RECEPTORA)
-        self.assertEqual(cx["necessidade"], 9)                             # 40 x 0,23 = 9,2
+    def test_empate_tira_da_mais_baixa_no_ranking(self):
+        _, r1, _ = rodar([(ME, 1, 3, 10)], [(CX, 1, 4), (TJ, 1, 4)])
+        self.assertEqual(movs(r1), {(TJ, ME, 1): 2, (CX, ME, 1): 1})
 
-    def test_r5_peca_nova_nao_mexe(self):
-        v = vendas(ranking_base() + [(ME, 1, 1, 15)])
-        e = estoque([(TJ, 1, 5)])
-        ent = entradas([x for x in ENT_VELHA if x[1] == 9] + [(TJ, 1, 3, "Compra"), (ME, 1, 3, "Compra")])
-        est, res, _ = rodar(v, e, ent)
-        self.assertTrue((est.loc[est["referencia"] == "X", "tipo"] == R.NOVA).all())
-        self.assertTrue(res.linhas.empty)
+    def test_loja_que_cedeu_nao_recebe_o_mesmo_sku(self):
+        _, r1, _ = rodar([(ME, 1, 3, 10), (CX, 1, 3, 10)], [(CX, 1, 10), (TJ, 1, 9)])
+        m = movs(r1)
+        self.assertEqual(m, {(CX, ME, 1): 5, (TJ, ME, 1): 2})
+        self.assertNotIn(CX, r1.linhas["cnpj_destino"].tolist())
 
-    def test_r5_recem_recebida_nao_cede(self):
-        v = vendas(ranking_base() + [(ME, 1, 3, 15)])
-        e = estoque([(TJ, 1, 5)])
-        ent = entradas(ENT_VELHA + [(TJ, 1, 5, "Transferência")])
-        est, res, _ = rodar(v, e, ent)
-        self.assertNotEqual(est.set_index(["referencia", "loja"])["tipo"][("X", "Tijuca")], R.PARADA)
-        self.assertTrue(res.linhas.empty)
+    def test_l4_recem_recebida_nao_cede(self):
+        _, r1, _ = rodar([(ME, 1, 3, 10)], [(TJ, 1, 6)], ent=[(TJ, 2, 5, "Transferência")])
+        self.assertTrue(r1.linhas.empty)
 
-    def test_r5_vai_e_volta(self):
-        # Méier mandou X para Tijuca há 10 dias: Tijuca não devolve para o Méier.
-        v = vendas(ranking_base() + [(ME, 1, 3, 15)])
-        e = estoque([(TJ, 1, 5)])
-        t = pd.DataFrame([{"cnpj_origem": ME, "cnpj_destino": TJ, "documento": "1", "serie": "D",
-                           "cod_produto": 1, "qtd_saida": 5.0, "data_saida": pd.Timestamp(HOJE) - pd.Timedelta(days=40),
-                           "qtd_entrada": 5.0, "data_entrada": pd.Timestamp(HOJE) - pd.Timedelta(days=40)}])
-        _, res, _ = rodar(v, e, entradas(ENT_VELHA), t)
-        self.assertEqual(res.linhas["pecas"].sum(), 5)             # 40 dias atrás: fora da janela
-        t[["data_saida", "data_entrada"]] = pd.Timestamp(HOJE) - pd.Timedelta(days=20)
-        _, res, _ = rodar(v, e, entradas(ENT_VELHA), t)
-        self.assertFalse((res.linhas["cnpj_destino"] == ME).any())
-        self.assertEqual(res.bloqueios["R5 vai-e-volta"], 1)
+    def test_c3_referencia_nova(self):
+        p = Parametros()
+        ent = [(c, s, 3, "Compra") for c in (MAT, ME, CX, TJ) for s in (1, 2, 3, 4)]
+        v = vendas(RANKING + [(ME, 1, 1, 10)])
+        e = estoque([(TJ, 1, 6)])
+        ent_ = entradas(ent + [(c, 9, 100, "Implantação") for c in (MAT, ME, CX, TJ)])
+        jan = R.vendas_na_janela(v, HOJE, 30)
+        sku = R.estado_sku(e, *R.pendencias_transferencia(SEM_TRANSF, HOJE, 7))
+        t = R.tabela_sku(sku, jan, PROD, LOJAS, R.ranking_lojas(jan, LOJAS),
+                         R.referencias_novas(ent_, PROD, HOJE, 7), set())
+        self.assertTrue(A.alocar_entre_lojas(t, R.bloqueios_vai_e_volta(SEM_TRANSF, PROD, HOJE, 30), p)
+                        .linhas.empty)
 
-    def test_saldo_negativo_nao_sai_nem_entra(self):
-        v = vendas(ranking_base() + [(ME, 1, 3, 15)])
-        e = estoque([(TJ, 1, -2), (TJ, 2, 3), (ME, 3, -1), (TJ, 3, 3), (CX, 1, 10)])
-        _, res, _ = rodar(v, e, entradas(ENT_VELHA))
-        me = res.linhas[res.linhas["cnpj_destino"] == ME]
-        tj = res.linhas[res.linhas["cnpj_origem"] == TJ]
-        self.assertNotIn(1, tj["cod_produto"].tolist())            # negativo na origem
-        self.assertNotIn(3, me["cod_produto"].tolist())            # negativo no destino
-        self.assertEqual(me.loc[me["cnpj_origem"] == TJ, "pecas"].sum(), 3)   # só o SKU 2 da Tijuca
+    def test_c3_vai_e_volta_destino_que_enviou_nao_recebe(self):
+        tr = transf([(ME, CX, 2, 10, 1, 1)])                       # Méier mandou X (tamanho M) para Caxias
+        _, r1, _ = rodar([(ME, 1, 3, 10)], [(TJ, 1, 6)], tr=tr)
+        self.assertTrue(r1.linhas.empty)
 
-    def test_escolhe_primeiro_o_tamanho_que_falta_no_destino(self):
-        env = A.escolher_skus(2, {1: 5, 2: 5}, {1: 3, 2: 0}, {1: 10, 2: 1}, set())
-        self.assertEqual(env, {2: 2})
-        env = A.escolher_skus(3, {1: 5, 2: 5, 3: 5}, {}, {1: 1, 2: 9, 3: 5}, set())
-        self.assertEqual(env, {2: 1, 3: 1, 1: 1})
+    def test_c3_saldo_negativo_nao_sai_nem_entra(self):
+        _, r1, _ = rodar([(ME, 1, 3, 10)], [(TJ, 1, 6), (ME, 1, -1)])
+        self.assertTrue(r1.linhas.empty)
 
-    def test_nunca_tira_mais_que_o_saldo(self):
-        v = vendas(ranking_base() + [(ME, s, 3, 30) for s in (1, 2, 3, 4)])
-        e = estoque([(TJ, 1, 1), (TJ, 2, 2), (CX, 3, 1), (MAT, 4, 2)])
-        _, res, sku = rodar(v, e, entradas(ENT_VELHA))
-        tirado = res.linhas.groupby(["cnpj_origem", "cod_produto"])["pecas"].sum()
-        saldo = sku.set_index(["cnpj", "cod_produto"])["transferivel"]
-        for k, q in tirado.items():
-            self.assertLessEqual(q, saldo[k])
+    def test_transito_conta_em_d(self):
+        tr = transf([(CX, ME, 1, 2, 2, 0)])                        # 2 peças a caminho do Méier
+        _, r1, _ = rodar([(ME, 1, 3, 10)], [(TJ, 1, 5), (CX, 1, 0)], tr=tr)
+        self.assertEqual(movs(r1), {(TJ, ME, 1): 1})              # (5 − 2) ÷ 2
+
+
+class TestMatriz(unittest.TestCase):
+    def test_m1_m2_m4_destino_zerado_ate_o_teto_pelo_ranking(self):
+        _, _, r2 = rodar([(ME, 1, 3, 2), (CX, 1, 3, 2)], [(MAT, 1, 3)])
+        self.assertEqual(movs(r2), {(MAT, ME, 1): 2, (MAT, CX, 1): 1})
+        self.assertEqual(r2.barrados["M4 Matriz sem peças para todas"], 0)
+
+    def test_m1_destino_com_peca_nao_recebe(self):
+        _, _, r2 = rodar([(ME, 1, 3, 5)], [(MAT, 1, 10), (ME, 1, 1)])
+        self.assertTrue(r2.linhas.empty)
+
+    def test_m3_matriz_cede_a_ultima_peca(self):
+        _, _, r2 = rodar([(ME, 1, 3, 5)], [(MAT, 1, 1)])
+        self.assertEqual(movs(r2), {(MAT, ME, 1): 1})
+
+    def test_m5_considera_o_relatorio_1(self):
+        e = [(MAT, 1, 10), (TJ, 1, 6)]
+        _, r1, r2 = rodar([(ME, 1, 3, 5)], e)
+        self.assertEqual(movs(r1), {(TJ, ME, 1): 3})
+        self.assertTrue(r2.linhas.empty)                          # o Méier já recebe da Tijuca
+        _, _, r2 = rodar([(ME, 1, 3, 5)], e, estoque_real=True)
+        self.assertEqual(movs(r2), {(MAT, ME, 1): 5})
+
+    def test_teto_somando_os_dois_relatorios(self):
+        t, r1, r2 = rodar([(ME, 1, 3, 3), (CX, 1, 3, 4), (ME, 2, 3, 2)],
+                          [(MAT, 1, 10), (MAT, 2, 10), (TJ, 1, 8), (TJ, 2, 1)])
+        rec = pd.concat([r1.linhas, r2.linhas]).groupby(["cnpj_destino", "cod_produto"])["pecas"].sum()
+        ti = t.set_index(["cnpj", "cod_produto"])
+        for k, q in rec.items():
+            self.assertLessEqual(ti["atual"].get(k, 0) + q, ti["teto"][k])
+
+
+class TestEntrega(unittest.TestCase):
+    def test_ponta_a_ponta_sem_falha_e_sem_cobertura(self):
+        v = vendas(RANKING + [(ME, 1, 3, 4), (CX, 1, 3, 2), (ME, 2, 3, 2), (CX, 3, 3, 1)])
+        b = B.Base(data_ref=HOJE, lojas=LOJAS, produtos=PROD,
+                   estoque=estoque([(TJ, 1, 8), (MAT, 2, 5), (MAT, 3, 2), (CX, 1, 1)]),
+                   vendas=v, entradas=entradas(ENT_VELHA), transferencias=SEM_TRANSF,
+                   fora_cadastro=pd.DataFrame(columns=["cnpj", "cod_produto", "estoque"]))
+        ent = PT.calcular(Parametros(), b)
+        todas = pd.concat([ent.lojas.conferencias, ent.matriz.conferencias, ent.conferencias])
+        self.assertFalse((todas["Status"] == "FALHA").any(), todas[todas["Status"] == "FALHA"].to_string())
+        self.assertEqual(ent.lojas.pecas, 5)                      # Tijuca → Méier 4 (Teto 4), → Caxias 1 (Teto 2)
+        self.assertEqual(ent.matriz.pecas, 3)                     # Méier M 2 + Caxias G 1
+        self.assertEqual(ent.lojas.separacao["Quantidade"].sum(), ent.lojas.pecas)
+        for rel in (ent.lojas, ent.matriz):
+            for df in [rel.proposta, rel.separacao] + [x for _, x in rel.resumo]:
+                self.assertFalse(any("cobertura" in str(c).lower() for c in df.columns))
 
 
 if __name__ == "__main__":

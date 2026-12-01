@@ -1,38 +1,30 @@
-# Parâmetros da proposta de transferência entre lojas (pedido T1 v2, Anexo seção D).
+# Parâmetros da proposta de transferência (pedido T1 v3.1, Anexo seções C a E).
 # Versionado e sem segredos. Mudou um limite aqui, a próxima rodada já usa: nada disso fica no código.
 
-janela_venda_dias: 30          # venda dos últimos N dias até o último dia com venda (demanda e rankings)
-cobertura_baixa_dias: 20       # receptora: Cobertura abaixo disso (inclui estoque zerado), com demanda
-cobertura_alvo_dias: 40        # a receptora vai até aqui; a doadora com excesso cede o que passa daqui
-cobertura_excesso_dias: 45     # doadora com excesso: Cobertura acima disso
-dias_peca_parada: 30           # peça parada: estoque > 0 e referência sem venda na loja há mais de N dias
-dias_peca_nova: 7              # referência com primeira entrada na rede há menos de N dias: não mexe (R5)
+janela_venda_dias: 30          # venda dos últimos N dias até o último dia com venda (ranking, Teto de venda)
+diferenca_minima: 2            # L1: loja → loja só quando O − D >= N (O e D incluem peças em trânsito)
+dias_peca_nova: 7              # C3: referência com primeira entrada na rede há menos de N dias não se move
 dias_transito: 7               # transferência sem entrada no destino há até N dias = em trânsito (conta no destino)
-dias_recem_recebida: 14        # loja física que recebeu a referência há menos de N dias não cede (R5)
-dias_anti_vai_e_volta: 30      # não manda a referência de volta para quem a enviou nos últimos N dias (R5)
+dias_recem_recebida: 14        # L4: loja física que recebeu a referência há menos de N dias não cede
+dias_anti_vai_e_volta: 30      # C3: o destino não recebe a referência que enviou nos últimos N dias
 
-# "par": bloqueia só a volta (B -> A quando A enviou para B). "loja": a loja que enviou a referência
-# não recebe a mesma referência de ninguém no período.
-anti_vai_e_volta_escopo: par
+# "loja" (C3 do v3.1): a loja que enviou a referência no período não recebe a mesma referência de ninguém.
+# "par": bloqueia só a volta (B -> A quando A enviou para B).
+anti_vai_e_volta_escopo: loja
 
-# Matriz (estoque central) como origem (R1a). Decisão de 30/11/2026: pode ceder todo o saldo, mesmo que o
-# e-commerce fique sem estoque. Reservas abertas já estão descontadas do saldo do Microvix.
-matriz_cede_tudo: true
+# M5: false = o relatório Matriz → Lojas parte do estoque dos destinos já com o relatório Loja → Loja.
+# true = parte só do estoque real (usar quando o relatório Loja → Loja não for aprovado).
+# Também dá para ligar só numa rodada: python proposta_transferencia.py --matriz-estoque-real
+matriz_sobre_estoque_real: false
 
 pasta_saida: data/gold/transferencias
 
 pdf:
-  ativo: true                  # PDF da gestão (Resumo, Proposta por SKU, Sobras, Falta sem solução)
-  separacao: true              # PDF da separação por loja de origem (uma loja por página), para a operação
+  ativo: true                  # um PDF por relatório: transferencia_lojas_*.pdf e transferencia_matriz_*.pdf
 
-# Conferência com a seção 5 do pedido (valores de 30/11/2026). Cada rodada compara e escreve na aba Notas.
-# Atualize ou apague quando os números de referência mudarem.
+# Conferência (seção 5 do pedido e seção F do Anexo). Cada rodada compara e escreve na aba Notas.
 conferencia:
-  tolerancia: 0.02
-  faixa_pecas_colecao_atual: [100, 1500]   # ordem de grandeza esperada da proposta (fora disso, explicar)
-  colecao_atual:
-    vendas_30d: {Méier: 552, Caxias: 328, Nova Iguaçu: 237, Bangu: 183, Ilha: 108, Matriz: 103, Tijuca: 100}
-    estoque: {Méier: 1234, Caxias: 895, Nova Iguaçu: 835, Bangu: 768, Ilha: 724, Tijuca: 572, Matriz: 470}
-  todas_colecoes:
-    vendas_30d: {Méier: 818, Caxias: 450, Nova Iguaçu: 387, Bangu: 283, Ilha: 167, Matriz: 162, Tijuca: 110}
-    estoque: {Méier: 1454, Caxias: 1001, Nova Iguaçu: 967, Bangu: 883, Ilha: 797, Matriz: 643, Tijuca: 597}
+  tolerancia: 0.02             # estoque e vendas por loja x Microvix / pipeline, na data da rodada
+  faixa_pecas_lojas: [80, 250]    # faixa de sanidade do relatório Loja → Loja (fora disso, explicar)
+  faixa_pecas_matriz: [80, 300]   # faixa de sanidade do relatório Matriz → Lojas
+  data_base_pedido: 2026-11-30    # base dos totais do pedido: a Notas mostra a diferença de venda por dia a mais

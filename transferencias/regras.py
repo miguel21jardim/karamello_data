@@ -1,28 +1,15 @@
-"""Regras da proposta de transferência (Anexo T1 v2, seções B e C), como funções puras.
+"""Regras da proposta de transferência (Anexo T1 v3.1, seções B e C), como funções puras.
 
-Nível de cálculo (seção B, proposta da engenharia): a decisão é tomada na REFERÊNCIA x loja
-(a venda por SKU x loja é esparsa demais: mediana de 1 peça). Cor e tamanho só entram na hora de
-escolher quais peças mandar (alocacao.py). Assim, um SKU sem venda numa loja onde a referência vende
-nunca é lido como "a loja não vende".
+A decisão é por SKU (referência x cor x tamanho) e olha só quanto existe do SKU na origem (O) e no destino (D),
+os dois com as peças em trânsito já enviadas. Não se usa Cobertura em nenhuma regra.
 """
 import datetime as dt
-import math
-
 import numpy as np
 import pandas as pd
 
 from .config import Parametros
 
 ORIGENS_RECEBIMENTO = {"Transferência", "Compra"}
-
-# tipos de loja numa referência
-CENTRAL, PARADA, EXCESSO, RECEPTORA, NEUTRA, NOVA = (
-    "doadora_central", "doadora_parada", "doadora_excesso", "receptora", "neutra", "bloqueada_nova")
-
-
-def arred(x: float) -> int:
-    """Arredonda meio para cima (2,5 -> 3), sem o arredondamento bancário do Python."""
-    return int(math.floor(x + 0.5))
 
 
 def inicio_janela(data_ref: dt.date, dias: int) -> pd.Timestamp:
@@ -119,7 +106,7 @@ def estado_sku(estoque: pd.DataFrame, transito: pd.DataFrame, sem_par: pd.DataFr
     s["negativo"] = s["estoque"] < 0
     s["bloqueado"] = s["negativo"] | s["sem_par"]
     s["estoque_pos"] = s["estoque"].clip(lower=0)
-    s["estoque_cob"] = s["estoque_pos"] + s["transito"]          # base da Cobertura
+    s["atual"] = s["estoque_pos"] + s["transito"]                # O / D: saldo + peças em trânsito para a loja
     s["transferivel"] = np.where(s["bloqueado"], 0, s["estoque_pos"])
     return s
 
@@ -144,7 +131,7 @@ def bloqueios_vai_e_volta(transf: pd.DataFrame, produtos: pd.DataFrame, data_ref
 
 def bloqueado_vai_e_volta(envios: pd.DataFrame, referencia: str, origem: str, destino: str,
                           escopo: str = "par") -> bool:
-    """R5: não propor a referência de `origem` para `destino` se o destino a enviou no período
+    """C3: não propor a referência de `origem` para `destino` se o destino a enviou no período
     (escopo 'par': só se enviou para essa origem; 'loja': para qualquer loja)."""
     m = (envios["referencia"] == referencia) & (envios["cnpj_origem"] == destino)
     if escopo == "par":
@@ -152,104 +139,46 @@ def bloqueado_vai_e_volta(envios: pd.DataFrame, referencia: str, origem: str, de
     return bool(m.any())
 
 
-# ---------------------------------------------------------------------------
-# Referência x loja: demanda, Cobertura e classificação
-# ---------------------------------------------------------------------------
-def estado_referencia(sku: pd.DataFrame, vendas: pd.DataFrame, entradas: pd.DataFrame,
-                      produtos: pd.DataFrame, lojas: pd.DataFrame, rank_lojas: pd.DataFrame,
-                      data_ref: dt.date, p: Parametros, novas: set[str]) -> pd.DataFrame:
-    """Uma linha por referência x loja (todas as lojas, Matriz inclusive) com demanda, Cobertura,
-    tipo (doadora/receptora/neutra), oferta e necessidade."""
+def recem_recebidas(entradas: pd.DataFrame, produtos: pd.DataFrame, lojas: pd.DataFrame, data_ref: dt.date,
+                    dias: int) -> set[tuple[str, str]]:
+    """L4: (referencia, cnpj) de loja física que recebeu a referência (transferência ou compra) há menos de N dias.
+    Não vale para a Matriz, que recebe as compras para distribuir."""
+    fis = set(lojas.loc[lojas["fisica"], "cnpj"])
+    e = entradas[entradas["origem"].isin(ORIGENS_RECEBIMENTO) & entradas["cnpj"].isin(fis)]
+    e = e.merge(produtos[["cod_produto", "referencia"]], on="cod_produto")
+    e = e[(pd.Timestamp(data_ref) - e["data"]).dt.days < dias]
+    return set(zip(e["referencia"], e["cnpj"]))
+
+
+def teto_venda(vendas_sku_30d) -> np.ndarray:
+    """Teto de venda: o destino não fica com mais peças do SKU do que vendeu nos 30 dias (mínimo 1)."""
+    return np.maximum(np.floor(np.asarray(vendas_sku_30d, dtype=float)), 1).astype(int)
+
+
+def tabela_sku(sku: pd.DataFrame, vendas_janela: pd.DataFrame, produtos: pd.DataFrame, lojas: pd.DataFrame,
+               rank_lojas: pd.DataFrame, novas: set[str], recem: set[tuple[str, str]]) -> pd.DataFrame:
+    """SKU x loja com tudo o que a decisão usa: O/D (atual), saldo que pode sair (transferivel), vendas 30d do SKU
+    e da referência, Teto de venda, posição da loja no ranking e os bloqueios (nova, recém-recebida, dado ruim).
+    Entram os SKUs com estoque, trânsito ou venda na janela, em todas as lojas."""
     ref_de = produtos.set_index("cod_produto")["referencia"]
-    ref_ts = pd.Timestamp(data_ref)
-    jan = vendas_na_janela(vendas, data_ref, p.janela_venda_dias)
-
-    est = (sku.assign(referencia=sku["cod_produto"].map(ref_de)).dropna(subset=["referencia"])
-           .groupby(["referencia", "cnpj"])[["estoque_pos", "transito", "estoque_cob", "transferivel"]].sum())
-    v30 = (jan.assign(referencia=jan["cod_produto"].map(ref_de))
-           .groupby(["referencia", "cnpj"]).agg(pecas30=("quantidade", "sum"), fat30=("valor_liquido", "sum")))
-    ult = (vendas[vendas["tipo_movimento"] == "Venda"].assign(referencia=lambda d: d["cod_produto"].map(ref_de))
-           .groupby(["referencia", "cnpj"])["data"].max().rename("ultima_venda"))
-    ent = entradas.assign(referencia=entradas["cod_produto"].map(ref_de))
-    prim = (ent.sort_values("data").groupby(["referencia", "cnpj"])
-            .agg(primeira_entrada=("data", "first"), origem_primeira=("origem", "first")))
-    receb = (ent[ent["origem"].isin(ORIGENS_RECEBIMENTO)].groupby(["referencia", "cnpj"])["data"].max()
-             .rename("ultimo_recebimento"))
-
-    # grade: referências com estoque ou venda na janela, em todas as lojas
-    refs = sorted(set(est.index.get_level_values(0)[est["estoque_cob"].gt(0).to_numpy()])
-                  | set(v30.index.get_level_values(0)))
-    grade = pd.MultiIndex.from_product([refs, lojas["cnpj"].tolist()], names=["referencia", "cnpj"])
-    r = (pd.DataFrame(index=grade).join(est).join(v30).join(ult).join(prim).join(receb)
-         .reset_index())
-    num = ["estoque_pos", "transito", "estoque_cob", "transferivel", "pecas30", "fat30"]
-    r[num] = r[num].fillna(0)
-    r = r.merge(lojas[["cnpj", "loja", "fisica", "codigo_loja"]], on="cnpj")
-    r = r.merge(rank_lojas[["cnpj", "posicao", "participacao"]], on="cnpj", how="left")
-
-    # demanda (B): real = peças da janela / janela; estimada só para loja física sem estoque e sem venda
-    jd = p.janela_venda_dias
-    r["demanda_real"] = r["pecas30"].clip(lower=0) / jd
-    rede = r[r["fisica"]].groupby("referencia")["demanda_real"].sum().rename("demanda_rede_fisica")
-    r = r.join(rede, on="referencia")
-    estimar = r["fisica"] & (r["estoque_cob"] <= 0) & (r["demanda_real"] <= 0)
-    r["demanda_estimada"] = estimar & (r["demanda_rede_fisica"] * r["participacao"].fillna(0) > 0)
-    r["demanda"] = np.where(r["demanda_estimada"], r["demanda_rede_fisica"] * r["participacao"].fillna(0),
-                            r["demanda_real"])
-    r["cobertura"] = cobertura(r["estoque_cob"], r["demanda"])
-
-    # peça parada (B): estoque > 0 e sem venda na loja há mais de N dias (sem venda nunca: desde a 1ª entrada)
-    desde = r["ultima_venda"].fillna(r["primeira_entrada"])
-    r["dias_sem_venda"] = (ref_ts - desde).dt.days
-    r["parada"] = (r["estoque_pos"] > 0) & (r["dias_sem_venda"].isna() | (r["dias_sem_venda"] > p.dias_peca_parada))
-    r["idade_estoque"] = (ref_ts - r["primeira_entrada"]).dt.days
-    r["entrada_implantacao"] = r["origem_primeira"].eq("Implantação")
-    r["recem_recebida"] = r["fisica"] & ((ref_ts - r["ultimo_recebimento"]).dt.days < p.dias_recem_recebida)
-    r["nova"] = r["referencia"].isin(novas)
-
-    tipo, oferta, necessidade = [], [], []
-    for x in r.itertuples(index=False):
-        t, o, n = classificar(x, p)
-        tipo.append(t)
-        oferta.append(o)
-        necessidade.append(n)
-    r["tipo"], r["oferta"], r["necessidade"] = tipo, oferta, necessidade
-    return r
-
-
-def cobertura(estoque, demanda):
-    """Cobertura (dias) = estoque / demanda diária. Sem demanda: inf com estoque, 0 sem estoque."""
-    estoque = np.asarray(estoque, dtype=float)
-    demanda = np.asarray(demanda, dtype=float)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        c = np.where(demanda > 0, estoque / np.where(demanda > 0, demanda, 1), np.where(estoque > 0, np.inf, 0.0))
-    return c
-
-
-def classificar(x, p: Parametros) -> tuple[str, int, int]:
-    """(tipo, oferta em peças, necessidade em peças) de uma referência x loja.
-
-    Doadora (B): Cobertura > excesso OU peça parada. Receptora: loja física, Cobertura < baixa
-    (inclui zerada) e com demanda. Matriz: estoque central (R1a), cede todo o saldo transferível.
-    R5: referência nova não mexe; loja física que recebeu a referência há pouco não cede.
-    """
-    if x.nova:
-        return NOVA, 0, 0
-    if not x.fisica:
-        if p.matriz_cede_tudo and x.transferivel > 0:
-            return CENTRAL, int(x.transferivel), 0
-        if not p.matriz_cede_tudo and x.transferivel > 0 and (x.parada or x.cobertura > p.cobertura_excesso_dias):
-            sobra = x.transferivel if x.parada else math.floor(x.estoque_cob - p.cobertura_alvo_dias * x.demanda)
-            return CENTRAL, int(max(0, min(x.transferivel, sobra))), 0
-        return NEUTRA, 0, 0
-    if x.transferivel > 0 and not x.recem_recebida:
-        if x.parada:
-            return PARADA, int(x.transferivel), 0
-        if x.cobertura > p.cobertura_excesso_dias:
-            sobra = math.floor(x.estoque_cob - p.cobertura_alvo_dias * x.demanda)
-            o = int(max(0, min(x.transferivel, sobra)))
-            return (EXCESSO, o, 0) if o > 0 else (NEUTRA, 0, 0)
-    if x.cobertura < p.cobertura_baixa_dias and x.demanda > 0:
-        n = arred(p.cobertura_alvo_dias * x.demanda - x.estoque_cob)
-        return (RECEPTORA, 0, n) if n > 0 else (NEUTRA, 0, 0)
-    return NEUTRA, 0, 0
+    v = vendas_janela.groupby(["cnpj", "cod_produto"], as_index=False)["quantidade"].sum().rename(
+        columns={"quantidade": "v30_sku"})
+    t = sku.merge(v, on=["cnpj", "cod_produto"], how="outer")
+    for c in ("estoque", "transito", "estoque_pos", "atual", "transferivel", "v30_sku"):
+        t[c] = t[c].fillna(0)
+    for c in ("sem_par", "negativo", "bloqueado"):
+        t[c] = t[c].fillna(False).astype(bool)
+    t["referencia"] = t["cod_produto"].map(ref_de)
+    t = t.dropna(subset=["referencia"])
+    t = t[(t["atual"] > 0) | (t["v30_sku"] != 0) | t["bloqueado"]]
+    ref = t.groupby(["referencia", "cnpj"]).agg(est_ref=("estoque_pos", "sum"), v30_ref=("v30_sku", "sum"))
+    t = t.join(ref, on=["referencia", "cnpj"])
+    t = t.merge(lojas[["cnpj", "loja", "fisica", "codigo_loja"]], on="cnpj")
+    t = t.merge(rank_lojas[["cnpj", "posicao"]], on="cnpj", how="left")
+    t["vende"] = t["v30_sku"] >= 1                                   # C1: vendeu pelo menos 1 peça do SKU
+    t["teto"] = teto_venda(t["v30_sku"].clip(lower=0))
+    t["nova"] = t["referencia"].isin(novas)
+    t["recem_recebida"] = [k in recem for k in zip(t["referencia"], t["cnpj"])]
+    for c in ("atual", "transferivel", "estoque_pos", "transito"):
+        t[c] = t[c].astype(int)
+    return t.reset_index(drop=True)

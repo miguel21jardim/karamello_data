@@ -1,13 +1,20 @@
-"""Distribuição (Anexo C, R1 a R5 e R8): quem cede, quem recebe, quanto e quais cores/tamanhos.
+"""Distribuição por SKU (Anexo T1 v3.1, seções C a E). Dois cálculos separados:
 
-Para cada referência (na ordem do ranking de produtos):
-  - receptoras da posição mais alta para a mais baixa do ranking de lojas (empate: menor Cobertura) (R2);
-  - cada uma recebe das doadoras na ordem R1: Matriz, depois peça parada (da loja mais baixa para a mais
-    alta), depois excesso (idem), até a necessidade (Cobertura alvo) ou o fim da oferta (R3);
-  - R4: doadora acima da receptora no ranking só cede peça parada, e só se a receptora vende a referência;
-  - R5: não devolve a referência para quem a enviou no período (anti vai-e-volta).
-Cor e tamanho: peça a peça, primeiro o SKU que a receptora não tem, depois o que ela tem menos; empate pelo
-SKU mais vendido na rede na janela, depois o que a doadora tem mais.
+alocar_entre_lojas (relatório 1 · Loja → Loja), sobre o estoque real:
+  - destinos (C1: loja física que vendeu o SKU nos 30 dias) do topo do ranking de lojas para baixo;
+  - origem: loja física mais baixa no ranking que o destino (L3), com O − D >= diferença mínima (L1);
+    entre várias origens válidas, a de maior O − D; empate, a mais baixa no ranking;
+  - quanto (L2, Equilíbrio): metade da diferença, para baixo, limitado pelo Teto de venda (C2) e pelo saldo físico
+    da origem; O e D são atualizados a cada movimento e o destino segue recebendo enquanto houver origem válida;
+  - a loja que cedeu o SKU na rodada não recebe o mesmo SKU na rodada (evita peça que só passa pela loja);
+  - L4: loja que recebeu a referência há menos de 14 dias não cede. L5 resulta de L2 (a origem fica com >= D + q).
+
+alocar_matriz (relatório 2 · Matriz → Lojas), sobre o estoque depois do relatório 1 (ou o real, M5):
+  - destinos (M1): loja física que vendeu o SKU e tem D = 0, do topo do ranking para baixo (M4);
+  - quanto (M2): até o Teto de venda, limitado ao saldo transferível da Matriz (M3: pode ceder tudo).
+
+C3 nos dois: referência nova, SKU com saldo negativo ou transferência sem par (nas duas pontas) e vai-e-volta
+(o destino enviou a referência nos últimos 30 dias) ficam de fora.
 """
 from dataclasses import dataclass, field
 
@@ -16,106 +23,112 @@ import pandas as pd
 from . import regras as R
 from .config import Parametros
 
-ORDEM_DOADORA = {R.CENTRAL: 0, R.PARADA: 1, R.EXCESSO: 2}
+COLS = ["referencia", "cod_produto", "cnpj_origem", "cnpj_destino", "pecas", "o_no_momento", "d_no_momento"]
 
 
 @dataclass
 class Resultado:
-    linhas: pd.DataFrame                 # referencia, cod_produto, cnpj_origem, cnpj_destino, pecas, tipo_origem, excecao_r4
-    falta: pd.DataFrame                  # receptoras com necessidade não atendida
-    sobra_sku: pd.DataFrame              # cnpj, cod_produto, sobra (saldo transferível parado que ficou na loja)
-    bloqueios: dict = field(default_factory=dict)   # contagem de pares barrados por regra
+    linhas: pd.DataFrame                  # COLS: uma linha por SKU x origem x destino
+    depois: dict                          # (cnpj, cod_produto) -> O/D depois das linhas deste relatório
+    barrados: dict = field(default_factory=dict)   # contagem por regra (SKU x loja, antes de escolher)
 
 
-def ordenar_referencias(estado: pd.DataFrame, rank_prod: pd.DataFrame) -> list[str]:
-    refs = pd.DataFrame({"referencia": estado["referencia"].unique()}).merge(
-        rank_prod[["referencia", "pos_geral"]], on="referencia", how="left")
-    return refs.sort_values(["pos_geral", "referencia"], na_position="last")["referencia"].tolist()
+def _linhas(movs: list[dict]) -> pd.DataFrame:
+    d = pd.DataFrame(movs, columns=COLS)
+    if d.empty:
+        return d
+    # vários movimentos do mesmo par viram uma linha; O e D do primeiro movimento (o de maior diferença)
+    return (d.groupby(COLS[:4], as_index=False, sort=False)
+            .agg(pecas=("pecas", "sum"), o_no_momento=("o_no_momento", "first"),
+                 d_no_momento=("d_no_momento", "first")))[COLS]
 
 
-def escolher_skus(qtd: int, disponivel: dict, na_receptora: dict, peso: dict, proibidos: set) -> dict:
-    """Escolhe `qtd` peças entre os SKUs disponíveis na doadora. Altera `disponivel` e `na_receptora`."""
-    enviado: dict = {}
-    for _ in range(qtd):
-        cand = [s for s, q in disponivel.items() if q > 0 and s not in proibidos]
-        if not cand:
-            break
-        s = min(cand, key=lambda s: (na_receptora.get(s, 0) > 0, na_receptora.get(s, 0),
-                                     -peso.get(s, 0), -disponivel[s], s))
-        disponivel[s] -= 1
-        na_receptora[s] = na_receptora.get(s, 0) + 1
-        enviado[s] = enviado.get(s, 0) + 1
-    return enviado
-
-
-def alocar(estado: pd.DataFrame, sku: pd.DataFrame, produtos: pd.DataFrame, rank_prod: pd.DataFrame,
-           envios: pd.DataFrame, peso_sku: dict, p: Parametros) -> Resultado:
-    ref_de = produtos.set_index("cod_produto")["referencia"]
-    sku = sku.assign(referencia=sku["cod_produto"].map(ref_de)).dropna(subset=["referencia"])
-    sku_por_ref = {k: g for k, g in sku.groupby("referencia")}
-    linhas, faltas = [], []
-    sobra_restante: dict[tuple, int] = {}
-    barrados = {"R4 sentido proibido": 0, "R5 vai-e-volta": 0}
-
-    for ref in ordenar_referencias(estado, rank_prod):
-        g = estado[estado["referencia"] == ref]
-        rec = g[g["tipo"] == R.RECEPTORA].sort_values(["posicao", "cobertura"])
-        doa = g[g["tipo"].isin(ORDEM_DOADORA)].copy()
-        if rec.empty and doa.empty:
+def alocar_entre_lojas(t: pd.DataFrame, envios: pd.DataFrame, p: Parametros) -> Resultado:
+    fis = t[t["fisica"]]
+    movs: list[dict] = []
+    depois: dict = {}
+    barrados = {"C3 referência nova": 0, "C3 vai-e-volta": 0, "L4 recém-recebida (não cede)": 0}
+    for (ref, cod), g in fis.groupby(["referencia", "cod_produto"], sort=False):
+        if g["nova"].iat[0]:
+            barrados["C3 referência nova"] += int(g["vende"].sum())
             continue
-        s = sku_por_ref.get(ref, pd.DataFrame(columns=sku.columns))
-        disp = {c: {k: int(v) for k, v in gg.set_index("cod_produto")["transferivel"].items() if v > 0}
-                for c, gg in s.groupby("cnpj")}
-        na_loja = {c: {k: int(v) for k, v in gg.set_index("cod_produto")["estoque_cob"].items()}
-                   for c, gg in s.groupby("cnpj")}
-        proib = {c: set(gg.loc[gg["bloqueado"], "cod_produto"]) for c, gg in s.groupby("cnpj")}
-        doa["ordem"] = doa["tipo"].map(ORDEM_DOADORA)
-        doa["pos_ord"] = -doa["posicao"].fillna(0)            # mais baixa no ranking primeiro
-        doa = doa.sort_values(["ordem", "pos_ord", "codigo_loja"])
-        oferta = dict(zip(doa["cnpj"], doa["oferta"]))
-
-        for r in rec.itertuples(index=False):
-            falta = int(r.necessidade)
-            for d in doa.itertuples(index=False):
-                if falta <= 0:
-                    break
-                if oferta[d.cnpj] <= 0:
-                    continue
-                excecao = False
-                if d.fisica and d.posicao < r.posicao:           # doadora acima da receptora
-                    if d.tipo == R.PARADA and r.demanda_real > 0:
-                        excecao = True
-                    else:
-                        barrados["R4 sentido proibido"] += 1
+        g = g.set_index("cnpj")
+        atual = g["atual"].to_dict()
+        disp = g["transferivel"].to_dict()
+        pos = g["posicao"].to_dict()
+        livre = g.index[~g["bloqueado"]]
+        origens = [c for c in livre if not g.at[c, "recem_recebida"]]
+        barrados["L4 recém-recebida (não cede)"] += int((g.loc[livre, "recem_recebida"] &
+                                                        (g.loc[livre, "atual"] >= p.diferenca_minima)).sum())
+        cedeu: set = set()
+        destinos = g.loc[livre][g.loc[livre, "vende"]].sort_values(["posicao", "codigo_loja"]).index
+        for d in destinos:
+            if d in cedeu:
+                continue
+            teto = int(g.at[d, "teto"])
+            bloq_vv = {o for o in origens if R.bloqueado_vai_e_volta(envios, ref, o, d, p.anti_vai_e_volta_escopo)}
+            if bloq_vv and any(pos[o] > pos[d] for o in origens):
+                barrados["C3 vai-e-volta"] += 1
+                if p.anti_vai_e_volta_escopo == "loja":
+                    continue                       # o destino enviou a referência: não recebe de ninguém
+            while atual[d] < teto:
+                cand = []
+                for o in origens:
+                    if o == d or pos[o] <= pos[d] or o in bloq_vv or disp[o] <= 0:
                         continue
-                if R.bloqueado_vai_e_volta(envios, ref, d.cnpj, r.cnpj, p.anti_vai_e_volta_escopo):
-                    barrados["R5 vai-e-volta"] += 1
-                    continue
-                q = min(falta, oferta[d.cnpj])
-                env = escolher_skus(q, disp.setdefault(d.cnpj, {}), na_loja.setdefault(r.cnpj, {}),
-                                    peso_sku, proib.get(r.cnpj, set()))
-                for cod, n in env.items():
-                    linhas.append({"referencia": ref, "cod_produto": cod, "cnpj_origem": d.cnpj,
-                                   "cnpj_destino": r.cnpj, "pecas": n, "tipo_origem": d.tipo,
-                                   "excecao_r4": excecao})
-                n = sum(env.values())
-                falta -= n
-                oferta[d.cnpj] -= n
-            if falta > 0:
-                faltas.append({"referencia": ref, "cnpj": r.cnpj, "necessidade": int(r.necessidade),
-                               "atendido": int(r.necessidade) - falta, "falta": falta})
-
-        # R6: o que sobrou de peça parada nas doadoras (Matriz entra se a peça está parada lá)
-        for d in doa.itertuples(index=False):
-            if d.tipo == R.PARADA or (d.tipo == R.CENTRAL and d.parada):
-                for cod, q in disp.get(d.cnpj, {}).items():
+                    dif = atual[o] - atual[d]
+                    if dif < p.diferenca_minima:
+                        continue
+                    q = min(dif // 2, teto - atual[d], disp[o])
                     if q > 0:
-                        sobra_restante[(d.cnpj, cod)] = q
+                        cand.append((-dif, -pos[o], o, q))
+                if not cand:
+                    break
+                _, _, o, q = min(cand)
+                movs.append({"referencia": ref, "cod_produto": cod, "cnpj_origem": o, "cnpj_destino": d,
+                             "pecas": q, "o_no_momento": atual[o], "d_no_momento": atual[d]})
+                atual[o] -= q
+                disp[o] -= q
+                atual[d] += q
+                cedeu.add(o)
+        for c in g.index:
+            depois[(c, cod)] = atual[c]
+    return Resultado(_linhas(movs), depois, barrados)
 
-    cols = ["referencia", "cod_produto", "cnpj_origem", "cnpj_destino", "pecas", "tipo_origem", "excecao_r4"]
-    lin = pd.DataFrame(linhas, columns=cols)
-    lin = lin.groupby(cols[:4] + cols[5:], as_index=False)["pecas"].sum()[cols] if len(lin) else lin
-    sobra = pd.DataFrame([(c, k, q) for (c, k), q in sobra_restante.items()],
-                         columns=["cnpj", "cod_produto", "sobra"])
-    falta = pd.DataFrame(faltas, columns=["referencia", "cnpj", "necessidade", "atendido", "falta"])
-    return Resultado(lin, falta, sobra, barrados)
+
+def alocar_matriz(t: pd.DataFrame, envios: pd.DataFrame, p: Parametros, base: dict | None = None) -> Resultado:
+    """`base`: (cnpj, cod_produto) -> D a usar no destino (o `depois` do relatório 1). None = estoque real."""
+    movs: list[dict] = []
+    depois: dict = {}
+    barrados = {"C3 referência nova": 0, "C3 vai-e-volta": 0, "M4 Matriz sem peças para todas": 0}
+    for (ref, cod), g in t.groupby(["referencia", "cod_produto"], sort=False):
+        mat = g[~g["fisica"]]
+        if mat.empty or mat["bloqueado"].any() or int(mat["transferivel"].sum()) <= 0:
+            continue
+        cm = mat["cnpj"].iat[0]
+        disp = int(mat["transferivel"].sum())
+        dest = g[g["fisica"] & g["vende"] & ~g["bloqueado"]].sort_values(["posicao", "codigo_loja"])
+        if dest.empty:
+            continue
+        if g["nova"].iat[0]:
+            barrados["C3 referência nova"] += len(dest)
+            continue
+        matriz_antes = int(mat["atual"].sum())
+        for x in dest.itertuples(index=False):
+            d_atual = int(base.get((x.cnpj, cod), x.atual)) if base is not None else int(x.atual)
+            if d_atual != 0:
+                continue
+            if R.bloqueado_vai_e_volta(envios, ref, cm, x.cnpj, p.anti_vai_e_volta_escopo):
+                barrados["C3 vai-e-volta"] += 1
+                continue
+            if disp <= 0:
+                barrados["M4 Matriz sem peças para todas"] += 1
+                continue
+            q = min(int(x.teto), disp)
+            movs.append({"referencia": ref, "cod_produto": cod, "cnpj_origem": cm, "cnpj_destino": x.cnpj,
+                         "pecas": q, "o_no_momento": matriz_antes - (int(mat["transferivel"].sum()) - disp),
+                         "d_no_momento": 0})
+            disp -= q
+            depois[(x.cnpj, cod)] = q
+        depois[(cm, cod)] = matriz_antes - (int(mat["transferivel"].sum()) - disp)
+    return Resultado(_linhas(movs), depois, barrados)

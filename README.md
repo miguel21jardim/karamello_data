@@ -33,6 +33,7 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
 | `pdf_relatorios.py` | PDF opcional dos relatórios de ranking e de cobertura para imprimir e mandar por WhatsApp (LibreOffice headless). Desligado por padrão; ver [PDF dos relatórios](#pdf-dos-relatórios-opcional). |
 | `estoque_historico.py` | Histórico de estoque: livro-razão de movimentações, saldo diário reconstruído, validação contra o Microvix e ciclo de vida dos produtos. Lógica em `estoque/`, regras e limiares em `estoque/config.py`. Detalhes na seção [Histórico de estoque e ciclo de vida](#histórico-de-estoque-e-ciclo-de-vida). |
 | `proposta_transferencia.py` | Proposta de transferência entre lojas (pedido T1 v2): quais peças saem de qual loja e vão para qual, em Excel e PDF. Lógica em `transferencias/`, parâmetros em `transferencias.yaml`. Detalhes na seção [Proposta de transferência entre lojas](#proposta-de-transferência-entre-lojas). |
+| `comparativo_diario.py` | Vendas dia a dia do mês atual x mesmo mês do ano anterior (valor, peças, acumulado e variação), com dados **até o dia anterior**, em `saidas/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf` (A4 paisagem, uma página; PDF pelo LibreOffice, como o `pdf_relatorios.py`). Roda todo dia como etapa `comparativo` do pipeline (`run_pipeline.bat --so comparativo`). O ano anterior vem da `fato_vendas` quando ela cobre o mês; antes de jul/2027, das exportações do Alterdata em `data/raw/import` (todos os .csv/.txt/.xlsx/.xls/.parquet da pasta e subpastas; colunas de data, peças e valor reconhecidas pelo nome, cabeçalho pode estar abaixo de um título; linhas do mesmo dia são somadas e arquivo sem essas colunas é pulado com aviso). Uso: `python comparativo_diario.py [--mes 2026-12] [--ate AAAA-MM-DD] [--legado pasta_ou_arquivo] [--sem-pdf]`. Testes: `python -m unittest tests.test_comparativo_diario -v`. |
 | `dashboards/` | Dashboard de performance de produto (Streamlit): produtos, tamanhos, categorias e cores. Abrir com `dashboardsbrir_dashboard.bat`. Detalhes em `dashboards/README.md`. |
 | `check.py` | Conferência rápida da camada raw (usada para validar as regras de venda). |
 | `conferir_referencia.py` | Diagnóstico de estoque de uma referência por variação e loja. Uso: `python conferir_referencia.py 012127` |
@@ -208,7 +209,7 @@ copy config.example.yaml config.yaml    # depois preencha a chave e os CNPJs
 Rotina de atualização (tudo de uma vez, com log em `logs/`):
 
 ```bash
-run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio -> estoque -> transferencias -> pdf
+run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio -> estoque -> transferencias -> comparativo -> pdf
 run_pipeline.bat --a-partir transform  # retoma a partir de uma etapa
 run_pipeline.bat --so gold             # roda só uma etapa
 ```

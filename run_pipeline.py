@@ -7,7 +7,9 @@ independentemente um do outro):
     3. gold.py                (curated -> data/gold/*.xlsx)
     4. relatorio_excel.py     (curated -> saidas/relatorio_karamello_AAAA-MM-DD.xlsx)
     5. estoque_historico.py   (raw/curated -> saldo diário, validação e ciclo de vida em data/gold)
-    6. pdf_relatorios.py      (data/gold/*.xlsx -> data/gold/pdf/*.pdf; opcional, ver relatorios_pdf.yaml)
+    6. proposta_transferencia.py (proposta de transferência entre lojas, Excel + PDF)
+    7. comparativo_diario.py  (vendas dia a dia x ano anterior, até ontem -> saidas/comparativo_diario_*.xlsx/.pdf)
+    8. pdf_relatorios.py      (data/gold/*.xlsx -> data/gold/pdf/*.pdf; opcional, ver relatorios_pdf.yaml)
 
 Uso:
     python run_pipeline.py                     # rotina completa
@@ -40,6 +42,7 @@ ETAPAS = {
     "relatorio": ["relatorio_excel.py"],
     "estoque": ["estoque_historico.py"],
     "transferencias": ["proposta_transferencia.py"],   # proposta de transferência entre lojas (Excel + PDF)
+    "comparativo": ["comparativo_diario.py"],   # vendas dia a dia x mesmo mês do ano anterior, até ontem (Excel + PDF)
     "pdf": ["pdf_relatorios.py"],   # desligado por padrão (relatorios_pdf.yaml); termina sem fazer nada
 }
 # Etapas cuja falha interrompe o pipeline. As demais (relatórios) são independentes entre si:

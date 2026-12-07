@@ -9,11 +9,18 @@ Regras:
 - Rede inteira: todas as lojas, Matriz/e-commerce incluída.
 - Ano atual: data/curated/fato_vendas.parquet (Microvix).
 - Ano anterior: fato_vendas, se ela cobre o mês inteiro; se não cobre (o Microvix começou em 01/07/2026),
-  as exportações do sistema antigo (Alterdata) na pasta data/raw/import. Lê todos os .csv, .txt, .xlsx,
-  .xls e .parquet da pasta (e subpastas) e reconhece as colunas de data, peças e valor pelos nomes mais comuns
-  (ver ALIASES), mesmo que o cabeçalho não esteja na primeira linha. Linhas do mesmo dia (por loja, por
-  documento ou por item) são somadas; linhas sem data válida (totais, rodapé) são ignoradas. Arquivo sem
-  essas colunas é pulado com aviso. Sem nenhum arquivo, o relatório sai com o ano anterior em branco.
+  a extração de vendas do sistema antigo (Alterdata), data/raw/import/extracao_vendas.xlsx: uma linha por
+  item, colunas VEN_*. Regras da leitura:
+    - data = VEN_DATA, peças = VEN_QUANTIDADE, valor = VEN_LIQUIDO (com o desconto do cupom rateado, como o
+      valor_liquido do Microvix);
+    - VEN_NATUREZA 41 = venda (soma), 21 = devolução/troca (subtrai: lá peças e valor vêm sempre positivos);
+      outra natureza é ignorada com aviso;
+    - fora a filial 05 (Atacado), que não existe no Microvix;
+    - fora os lançamentos de acerto: linha com valor por peça acima de 3x o VEN_PRECO_TABELA (ex.: 7 linhas
+      de 1 peça e R$ 10-58 mil em 30-31/12/2025). O total descartado aparece no aviso e no rodapé.
+  O xlsx leva ~30 s para abrir, então a primeira leitura grava uma cópia em
+  data/curated/alterdata_<nome do arquivo>.parquet, refeita só quando o xlsx for mais novo.
+  Sem o arquivo, o relatório sai com o ano anterior em branco.
 - Dados até o dia anterior (dia fechado): o pipeline roda de manhã, então o dia de hoje fica de fora.
   O mês comparado é o desse último dia (em 1º de janeiro sai o dezembro fechado). Se a fato_vendas parar
   antes de ontem (extração atrasada), o relatório vai até onde ela tem dados e avisa.
@@ -26,16 +33,14 @@ Uso:
     python comparativo_diario.py --mes 2026-11        # um mês fechado
     python comparativo_diario.py --ate 2026-12-04     # outro dia de corte (hoje = dia parcial)
     python comparativo_diario.py --sem-pdf
-    python comparativo_diario.py --legado outra/pasta   # ou um arquivo só
+    python comparativo_diario.py --legado outro_arquivo.xlsx   # outra extração do Alterdata (mesmas colunas)
 Saída: saidas/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx e .pdf (mês comparado _ último dia com dados)
 """
 import argparse
 import calendar
 import datetime as dt
-import re
 import sys
 import tempfile
-import unicodedata
 from pathlib import Path
 
 import duckdb
@@ -46,24 +51,18 @@ from openpyxl.utils import get_column_letter
 
 RAIZ = Path(__file__).resolve().parent
 CUR = RAIZ / "data" / "curated"
-IMPORT = RAIZ / "data" / "raw" / "import"      # exportações do Alterdata
-EXTENSOES = {".csv", ".txt", ".xlsx", ".xls", ".parquet"}
+ALTERDATA = RAIZ / "data" / "raw" / "import" / "extracao_vendas.xlsx"   # vendas do sistema antigo
 SAIDA = RAIZ / "saidas"
 
 MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro",
          "outubro", "novembro", "dezembro"]
 DIAS_SEM = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
 
-# nomes aceitos para as colunas do arquivo legado (comparados sem acento, sem caixa e com _ no lugar de espaço)
-ALIASES = {
-    "data": {"data", "dt", "dia", "data_venda", "dt_venda", "data_emissao", "dt_emissao", "emissao",
-             "data_movimento", "dt_movimento", "data_documento", "data_mov"},
-    "pecas": {"pecas", "qtd", "qtde", "quantidade", "quant", "qtd_vendida", "qtde_vendida", "quantidade_vendida",
-              "pecas_vendidas", "pecas_liquidas", "qtd_itens", "itens"},
-    "valor": {"valor", "valor_liquido", "vlr_liquido", "vl_liquido", "total_liquido", "faturamento", "total",
-              "valor_total", "vlr_total", "vl_total", "venda", "valor_venda", "vlr_venda", "valor_vendido",
-              "total_venda"},
-}
+# Alterdata: colunas usadas, sinal de cada natureza e o que fica de fora
+COLS_ALTERDATA = ["VEN_DATA", "VEN_FILIAL", "VEN_NATUREZA", "VEN_QUANTIDADE", "VEN_LIQUIDO", "VEN_PRECO_TABELA"]
+NATUREZAS = {"41": 1, "21": -1}             # 41 venda, 21 devolução/troca
+FILIAIS_FORA = {"05": "Atacado"}            # não existe no Microvix
+LIMITE_ACERTO = 3                           # valor por peça acima de 3x o preço de tabela = acerto, não venda
 
 
 # ---------- leitura ----------
@@ -77,111 +76,68 @@ def vendas_microvix(con, ini: dt.date, fim: dt.date) -> pd.DataFrame:
     return df
 
 
-def _norm(nome) -> str:
-    t = unicodedata.normalize("NFKD", str(nome)).encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", "_", t).strip("_")
+def ler_alterdata(arquivo: Path, cache: Path | None = None) -> pd.DataFrame:
+    """Itens da extração de vendas do Alterdata: data, filial, natureza, quantidade, liquido, preco_tabela.
 
-
-def _mapear(cabecalho) -> dict:
-    """posição da coluna -> data/pecas/valor, pela primeira coluna que casa com cada nome."""
-    mapa = {}
-    for i, nome in enumerate(cabecalho):
-        n = _norm(nome)
-        for alvo, nomes in ALIASES.items():
-            if n in nomes and alvo not in mapa.values():
-                mapa[i] = alvo
-    return mapa
-
-
-def _numero(serie: pd.Series) -> pd.Series:
-    """Número que pode vir como texto brasileiro ("1.234,56") ou já numérico."""
-    if pd.api.types.is_numeric_dtype(serie):
-        return serie.astype(float)
-    t = serie.astype(str).str.strip().str.replace("R$", "", regex=False).str.replace(" ", "", regex=False)
-    tem_virgula = t.str.contains(",", regex=False)
-    t = t.where(~tem_virgula, t.str.replace(".", "", regex=False).str.replace(",", ".", regex=False))
-    return pd.to_numeric(t, errors="coerce")
-
-
-def _tabelas(caminho: Path) -> list[pd.DataFrame]:
-    """Conteúdo bruto do arquivo, sem cabeçalho (cada aba de um Excel é uma tabela)."""
-    suf = caminho.suffix.lower()
-    if suf == ".parquet":
-        df = pd.read_parquet(caminho)
-        return [pd.concat([pd.DataFrame([df.columns], columns=df.columns), df], ignore_index=True)
-                .set_axis(range(df.shape[1]), axis=1)]
-    if suf in {".xlsx", ".xls"}:
-        return list(pd.read_excel(caminho, sheet_name=None, header=None).values())
-    for enc in ("utf-8-sig", "cp1252"):     # exportação do Windows costuma vir em cp1252
-        try:
-            return [pd.read_csv(caminho, sep=None, engine="python", header=None, dtype=str, encoding=enc)]
-        except UnicodeDecodeError:
-            continue
-    raise ValueError(f"{caminho.name}: não consegui ler o texto (nem UTF-8 nem Windows-1252)")
-
-
-def ler_legado(caminho: Path) -> pd.DataFrame:
-    """Lê uma exportação do Alterdata e devolve data, pecas, valor somados por dia.
-
-    Procura o cabeçalho nas 20 primeiras linhas (relatório exportado costuma ter título em cima).
+    Com cache, usa o parquet se ele for mais novo que o xlsx; senão lê o xlsx e grava o parquet.
     """
-    achados = []
-    tabelas = _tabelas(caminho)
-    for bruto in tabelas:
-        for i in range(min(20, len(bruto))):
-            mapa = _mapear(bruto.iloc[i].tolist())
-            if set(mapa.values()) == set(ALIASES):
-                df = bruto.iloc[i + 1:, list(mapa)].set_axis(list(mapa.values()), axis=1)
-                achados.append(df)
-                break
-    if not achados:
-        cab = [str(c) for c in tabelas[0].iloc[0].tolist()] if tabelas and len(tabelas[0]) else []
-        raise ValueError(f"{caminho.name}: não achei as colunas de data, peças e valor "
-                         f"(primeira linha: {cab[:15]})")
-    df = pd.concat(achados, ignore_index=True)
-    data = df["data"]
-    if not pd.api.types.is_datetime64_any_dtype(data):
-        data = pd.to_datetime(data, dayfirst=True, errors="coerce", format="mixed")
-    df = pd.DataFrame({"data": data, "pecas": _numero(df["pecas"]), "valor": _numero(df["valor"])})
-    df = df.dropna(subset=["data"])
-    df["data"] = df["data"].dt.date
-    return df.groupby("data", as_index=False)[["pecas", "valor"]].sum()
-
-
-def arquivos_legado(origem: Path) -> list[Path]:
-    if origem.is_file():
-        return [origem]
-    if not origem.exists():
-        return []
-    return sorted(p for p in origem.rglob("*")
-                  if p.is_file() and p.suffix.lower() in EXTENSOES and not p.name.startswith(("~$", ".")))
-
-
-def ler_pasta_legado(origem: Path, ini: dt.date, fim: dt.date):
-    """Soma por dia, entre ini e fim, as vendas de todos os arquivos legíveis da origem.
-
-    Devolve (DataFrame data/pecas/valor ou None, lista de avisos, lista de arquivos usados).
-    """
-    avisos, usados, partes = [], [], []
-    for arq in arquivos_legado(origem):
+    if cache is not None and cache.exists() and cache.stat().st_mtime >= arquivo.stat().st_mtime:
+        return pd.read_parquet(cache)
+    bruto = pd.read_excel(arquivo, dtype={"VEN_FILIAL": str, "VEN_NATUREZA": str})
+    faltando = [c for c in COLS_ALTERDATA if c not in bruto.columns]
+    if faltando:
+        raise ValueError(f"{arquivo.name}: faltam as colunas {faltando} (tem: {list(bruto.columns)[:20]})")
+    itens = pd.DataFrame({
+        "data": pd.to_datetime(bruto["VEN_DATA"], errors="coerce").dt.date,
+        # o Excel pode trazer o código como número ("5") ou texto ("05")
+        "filial": bruto["VEN_FILIAL"].astype(str).str.strip().str.zfill(2),
+        "natureza": bruto["VEN_NATUREZA"].astype(str).str.strip(),
+        "quantidade": pd.to_numeric(bruto["VEN_QUANTIDADE"], errors="coerce").fillna(0.0).astype(float),
+        "liquido": pd.to_numeric(bruto["VEN_LIQUIDO"], errors="coerce").fillna(0.0).astype(float),
+        "preco_tabela": pd.to_numeric(bruto["VEN_PRECO_TABELA"], errors="coerce").astype(float),
+    }).dropna(subset=["data"])
+    if cache is not None:
         try:
-            df = ler_legado(arq)
-        except Exception as e:      # arquivo de outro assunto na pasta: pula e avisa
-            avisos.append(f"pulado {e}" if isinstance(e, ValueError) else f"pulado {arq.name}: {e}")
-            continue
-        df = df[(df["data"] >= ini) & (df["data"] <= fim)]
-        if df.empty:
-            continue
-        usados.append(arq)
-        partes.append(df.assign(arquivo=arq.name))
-    if not partes:
-        return None, avisos, usados
-    tudo = pd.concat(partes, ignore_index=True)
-    repetidos = tudo.groupby("data")["arquivo"].nunique()
-    if (repetidos > 1).any():
-        avisos.append(f"{(repetidos > 1).sum()} dia(s) aparecem em mais de um arquivo ({', '.join(a.name for a in usados)}). "
-                      "Foram somados: confira se não é a mesma venda exportada duas vezes.")
-    return tudo.groupby("data", as_index=False)[["pecas", "valor"]].sum(), avisos, usados
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            itens.to_parquet(cache, index=False)
+        except OSError as e:        # sem permissão etc.: segue sem cache
+            print(f"AVISO: não consegui gravar o cache {cache}: {e}")
+    return itens
+
+
+def vendas_alterdata(itens: pd.DataFrame, ini: dt.date, fim: dt.date):
+    """Valor e peças líquidos por dia, entre ini e fim, com as regras do Alterdata (ver docstring do módulo).
+
+    Devolve (DataFrame data/pecas/valor, lista de avisos, dict com o que foi descartado).
+    """
+    avisos = []
+    df = itens[(itens["data"] >= ini) & (itens["data"] <= fim)]
+
+    sinal = df["natureza"].map(NATUREZAS)
+    outras = df[sinal.isna()]
+    if len(outras):
+        avisos.append(f"{len(outras)} linha(s) com natureza desconhecida ignoradas: "
+                      f"{sorted(outras['natureza'].unique())}")
+    df = df.assign(sinal=sinal).dropna(subset=["sinal"])
+
+    fora = df["filial"].isin(FILIAIS_FORA)
+    descarte = {"filiais": {FILIAIS_FORA[f]: (len(g), float((g["liquido"] * g["sinal"]).sum()))
+                            for f, g in df[fora].groupby("filial")}}
+    df = df[~fora]
+
+    unit = df["liquido"] / df["quantidade"].where(df["quantidade"] != 0)
+    acerto = (df["preco_tabela"] > 0) & (unit > LIMITE_ACERTO * df["preco_tabela"])
+    ac = df[acerto]
+    descarte["acertos"] = (len(ac), float((ac["liquido"] * ac["sinal"]).sum()))
+    if len(ac):
+        avisos.append(f"{len(ac)} lançamento(s) de acerto descartados (valor por peça acima de "
+                      f"{LIMITE_ACERTO}x o preço de tabela), somando {_rs(descarte['acertos'][1])}: "
+                      + ", ".join(f"{d:%d/%m/%Y}" for d in sorted(ac["data"].unique())))
+    df = df[~acerto]
+
+    dia = (df.assign(pecas=df["quantidade"] * df["sinal"], valor=df["liquido"] * df["sinal"])
+           .groupby("data", as_index=False)[["pecas", "valor"]].sum())
+    return dia, avisos, descarte
 
 
 # ---------- cálculo ----------
@@ -373,8 +329,8 @@ def gravar_excel(df, caminho: Path, ano, mes, data_ref, hora_ref, fonte_ant, par
         notas.insert(1, f"{data_ref:%d/%m} está parcial (dados até {hora_ref}); a variação do dia e do "
                         "acumulado compara com o dia inteiro do ano anterior.")
     if not tem_ant:
-        notas.insert(0, f"SEM DADOS DE {rot_ant.upper()}: coloque a exportação do Alterdata em "
-                        "data/raw/import (colunas de data, peças e valor) e rode de novo.")
+        notas.insert(0, f"SEM DADOS DE {rot_ant.upper()}: confira a extração de vendas do Alterdata em "
+                        "data/raw/import/extracao_vendas.xlsx e rode de novo.")
     for j, n in enumerate(notas):
         _cel(ws, fim + 1 + j, 1, n, font=F_SUB)
 
@@ -408,8 +364,8 @@ def gerar_pdf(xlsx: Path) -> Path:
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--mes", help="mês a comparar, AAAA-MM (padrão: mês da última venda)")
-    ap.add_argument("--legado", default=str(IMPORT),
-                    help="pasta (ou arquivo) com as exportações do Alterdata (padrão: data/raw/import)")
+    ap.add_argument("--legado", default=str(ALTERDATA),
+                    help="extração de vendas do Alterdata (padrão: data/raw/import/extracao_vendas.xlsx)")
     ap.add_argument("--ate", help="último dia a considerar, AAAA-MM-DD (padrão: ontem)")
     ap.add_argument("--sem-pdf", action="store_true", help="grava só o Excel")
     ap.add_argument("--saida", default=str(SAIDA), help="pasta de saída")
@@ -446,13 +402,28 @@ def main():
     if min_data <= ini_ant:
         anterior, fonte_ant = vendas_microvix(con, ini_ant, fim_ant), "Microvix"
     else:
-        origem = Path(args.legado)
-        anterior, avisos, usados = ler_pasta_legado(origem, ini_ant, fim_ant)
-        for a in avisos:
-            print(f"AVISO: {a}")
-        if usados:
-            fonte_ant = f"Alterdata ({', '.join(a.name for a in usados)})"
-            print(f"Ano anterior lido de: {', '.join(str(a) for a in usados)}")
+        arq = Path(args.legado)
+        if not arq.is_file():
+            print(f"AVISO: não achei a extração do Alterdata em {arq}.")
+        else:
+            try:
+                itens = ler_alterdata(arq, CUR / f"alterdata_{arq.stem}.parquet")
+            except ValueError as e:
+                itens = None
+                print(f"AVISO: {e}")
+            if itens is not None:
+                dia, avisos, descarte = vendas_alterdata(itens, ini_ant, fim_ant)
+                for a in avisos:
+                    print(f"AVISO: {a}")
+                if dia.empty:
+                    print(f"AVISO: {arq.name} não tem vendas entre {ini_ant:%d/%m/%Y} e {fim_ant:%d/%m/%Y}.")
+                else:
+                    anterior = dia
+                    fora = [f"sem {nome} ({_rs(v)})" for nome, (_, v) in descarte["filiais"].items()]
+                    n_ac, v_ac = descarte["acertos"]
+                    if n_ac:
+                        fora.append(f"sem {n_ac} lançamento(s) de acerto ({_rs(v_ac)})")
+                    fonte_ant = f"Alterdata ({arq.name}" + (", " + ", ".join(fora) if fora else "") + ")"
 
     df = montar_tabela(atual, anterior, ano, mes, data_ref)
 
@@ -474,7 +445,7 @@ def main():
               f"{ref.pecas_acum_ant:.0f} peças ({fonte_ant})")
     else:
         print(f"AVISO: sem vendas de {MESES[mes - 1]} {ano - 1} (Microvix começa em {min_data:%d/%m/%Y} e "
-              f"nenhum arquivo em {args.legado} tem vendas desse mês). Ano anterior em branco.")
+              f"o Alterdata em {args.legado} não trouxe vendas desse mês). Ano anterior em branco.")
     rel = caminho.relative_to(RAIZ) if caminho.is_relative_to(RAIZ) else caminho
     print(f"Gravado: {rel}")
     if args.sem_pdf:

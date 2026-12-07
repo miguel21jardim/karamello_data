@@ -44,4 +44,5 @@ Register-ScheduledTask -TaskName $Nome -Action $acao -Trigger $gatilho -Settings
 
 Write-Host "Tarefa '$Nome' agendada para todo dia as $Horario."
 Write-Host "Rodar agora:   Start-ScheduledTask -TaskName '$Nome'"
-Write-Host "Ver resultado: Get-ScheduledTaskInfo -TaskName '$Nome'   (LastTaskResult 0 = sucesso)"
+Write-Host "Ver resultado: Get-ScheduledTaskInfo -TaskName '$Nome'"
+Write-Host "  LastTaskResult: 0 = sucesso, 3 = concluido com alertas, 1 = alguma etapa falhou, 2 = ja estava rodando"

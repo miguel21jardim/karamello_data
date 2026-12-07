@@ -34,7 +34,7 @@ Uso:
     python comparativo_diario.py --ate 2026-12-04     # outro dia de corte (hoje = dia parcial)
     python comparativo_diario.py --sem-pdf
     python comparativo_diario.py --legado outro_arquivo.xlsx   # outra extração do Alterdata (mesmas colunas)
-Saída: saidas/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx e .pdf (mês comparado _ último dia com dados)
+Saída: data/gold/comparativo_diario/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx e .pdf (mês comparado _ último dia com dados)
 """
 import argparse
 import calendar
@@ -49,10 +49,11 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-RAIZ = Path(__file__).resolve().parent
-CUR = RAIZ / "data" / "curated"
-ALTERDATA = RAIZ / "data" / "raw" / "import" / "extracao_vendas.xlsx"   # vendas do sistema antigo
-SAIDA = RAIZ / "saidas"
+from caminhos import CURATED as CUR
+from caminhos import GOLD, RAW, relativo
+
+ALTERDATA = RAW / "import" / "extracao_vendas.xlsx"   # vendas do sistema antigo
+SAIDA = GOLD / "comparativo_diario"
 
 MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro",
          "outubro", "novembro", "dezembro"]
@@ -398,13 +399,13 @@ def main():
     # ano anterior: Microvix se cobre o mês inteiro; senão, arquivo legado
     ini_ant = dt.date(ano - 1, mes, 1)
     fim_ant = dt.date(ano - 1, mes, calendar.monthrange(ano - 1, mes)[1])
-    anterior, fonte_ant = None, "sem dados"
+    anterior, fonte_ant, motivo_sem_ant = None, "sem dados", None
     if min_data <= ini_ant:
         anterior, fonte_ant = vendas_microvix(con, ini_ant, fim_ant), "Microvix"
     else:
         arq = Path(args.legado)
         if not arq.is_file():
-            print(f"AVISO: não achei a extração do Alterdata em {arq}.")
+            motivo_sem_ant = f"extração do Alterdata não encontrada ({relativo(arq)})"
         else:
             try:
                 itens = ler_alterdata(arq, CUR / f"alterdata_{arq.stem}.parquet")
@@ -416,7 +417,7 @@ def main():
                 for a in avisos:
                     print(f"AVISO: {a}")
                 if dia.empty:
-                    print(f"AVISO: {arq.name} não tem vendas entre {ini_ant:%d/%m/%Y} e {fim_ant:%d/%m/%Y}.")
+                    motivo_sem_ant = f"{arq.name} não tem vendas entre {ini_ant:%d/%m/%Y} e {fim_ant:%d/%m/%Y}"
                 else:
                     anterior = dia
                     fora = [f"sem {nome} ({_rs(v)})" for nome, (_, v) in descarte["filiais"].items()]
@@ -444,15 +445,16 @@ def main():
         print(f"{MESES[mes - 1]} {ano - 1}, mesmo período: {_rs(ref.valor_acum_ant)} e "
               f"{ref.pecas_acum_ant:.0f} peças ({fonte_ant})")
     else:
-        print(f"AVISO: sem vendas de {MESES[mes - 1]} {ano - 1} (Microvix começa em {min_data:%d/%m/%Y} e "
-              f"o Alterdata em {args.legado} não trouxe vendas desse mês). Ano anterior em branco.")
-    rel = caminho.relative_to(RAIZ) if caminho.is_relative_to(RAIZ) else caminho
+        motivo = motivo_sem_ant or "a extração do Alterdata não pôde ser lida"
+        print(f"AVISO: ano anterior em branco: sem vendas de {MESES[mes - 1]} {ano - 1} no Microvix (começa em "
+              f"{min_data:%d/%m/%Y}) e {motivo}.")
+    rel = Path(relativo(caminho))
     print(f"Gravado: {rel}")
     if args.sem_pdf:
         return 0
     if erro_pdf:
-        print(f"ERRO no PDF: {erro_pdf}")
-        return 1
+        print(f"ALERTA: PDF não gerado ({erro_pdf})")
+        return 3
     print(f"Gravado: {rel.with_suffix('.pdf')}")
     return 0
 

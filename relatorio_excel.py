@@ -2,19 +2,19 @@
 
 Rodar depois do transform.py:
     python relatorio_excel.py
-Saída: saidas/relatorio_karamello_AAAA-MM-DD.xlsx
+Saída: data/gold/relatorio_karamello/relatorio_karamello_AAAA-MM-DD.xlsx
 """
 import datetime as dt
-from pathlib import Path
 
 import duckdb
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-CUR = Path("data/curated")
-SAIDA = Path("saidas")
-SAIDA.mkdir(exist_ok=True)
+from caminhos import CURATED as CUR
+from caminhos import pasta_relatorio, relativo
+
+SAIDA = pasta_relatorio("relatorio_karamello")
 HOJE = dt.date.today()
 MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
 
@@ -35,7 +35,7 @@ FMT_PCT = '0.0%;-0.0%;"-"'
 
 con = duckdb.connect()
 for t in ["fato_vendas", "fato_estoque", "dim_produto", "dim_loja"]:
-    con.sql(f"create view {t} as select * from read_parquet('{CUR / t}.parquet')")
+    con.sql(f"create view {t} as select * from read_parquet('{(CUR / t).as_posix()}.parquet')")
 
 def nome_base(nomes):
     """Prefixo comum aos nomes dos SKUs de uma referência, cortado na última palavra inteira.
@@ -240,4 +240,4 @@ ws.cell(row=fim + 2, column=1, value="% vendido = peças vendidas ÷ (peças ven
 
 arquivo = SAIDA / f"relatorio_karamello_{HOJE:%Y-%m-%d}.xlsx"
 wb.save(arquivo)
-print(f"Relatório gerado: {arquivo}")
+print(f"Gravado: {relativo(arquivo)}")

@@ -1,10 +1,10 @@
-"""PDF opcional dos relatórios Excel da camada gold (ranking mensal e cobertura de estoque).
+"""PDF dos relatórios Excel da camada gold (ranking mensal e cobertura de estoque).
 
-Lê o XLSX já gerado em data/gold, prepara uma CÓPIA temporária para impressão (só as abas
+Lê o XLSX já gerado em data/gold/<relatório>/, prepara uma CÓPIA temporária para impressão (só as abas
 configuradas, filtros, A4 paisagem, larguras, bordas, cabeçalho/rodapé) e converte com o
 LibreOffice em modo headless. O XLSX original nunca é alterado.
 
-Controle por relatorios_pdf.yaml (versionado). Com "ativo: false" (padrão) não faz nada.
+Controle por relatorios_pdf.yaml (versionado). Com "ativo: false" não faz nada.
 O caminho do LibreOffice pode ser informado na chave "soffice" do config.yaml local.
 
 Uso:
@@ -12,7 +12,9 @@ Uso:
     python pdf_relatorios.py --so ranking    # só um relatório (precisa estar ativo)
     python run_pipeline.py --so pdf          # mesma coisa, pelo orquestrador
 
-Saída: data/gold/pdf/<nome_pdf>_AAAA-MM-DD.pdf (sobrescreve no mesmo dia).
+Saída: na pasta do próprio relatório, ao lado do XLSX de origem
+(ex.: data/gold/cobertura/cobertura_estoque_AAAA-MM-DD.pdf; sobrescreve no mesmo dia). A chave opcional
+"pasta_saida" do relatorios_pdf.yaml força outra pasta para todos.
 Código de saída: 0 = ok (ou desligado), 1 = algum relatório falhou.
 """
 import argparse
@@ -34,7 +36,7 @@ from openpyxl.worksheet.page import PageMargins
 RAIZ = Path(__file__).resolve().parent
 CONFIG_PDF = RAIZ / "relatorios_pdf.yaml"
 CONFIG_LOCAL = RAIZ / "config.yaml"
-GOLD = RAIZ / "data" / "gold"
+GOLD = RAIZ / "data" / "gold"            # o "arquivo" de cada relatório é relativo a esta pasta
 
 LINHA_CAB = 3            # cabeçalho da tabela no layout do gold.py (linhas 1-2: nota e legenda)
 LARGURA_MAX = 45         # largura automática máxima, igual ao gold.py
@@ -63,7 +65,7 @@ class ErroPDF(Exception):
 def carregar_config(caminho: Path = CONFIG_PDF) -> dict:
     """Lê relatorios_pdf.yaml. Arquivo ausente ou vazio = desligado."""
     if not Path(caminho).exists():
-        return {"ativo": False, "pasta_saida": "data/gold/pdf", "relatorios": {}}
+        return {"ativo": False, "pasta_saida": None, "relatorios": {}}
     with open(caminho, encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
     if not isinstance(cfg, dict):
@@ -71,7 +73,7 @@ def carregar_config(caminho: Path = CONFIG_PDF) -> dict:
     rels = cfg.get("relatorios") or {}
     return {
         "ativo": bool(cfg.get("ativo", False)),
-        "pasta_saida": cfg.get("pasta_saida") or "data/gold/pdf",
+        "pasta_saida": cfg.get("pasta_saida") or None,     # None = ao lado do XLSX de origem
         "relatorios": {nome: config_relatorio(nome, r or {}) for nome, r in rels.items()},
     }
 
@@ -104,6 +106,13 @@ def relatorios_a_gerar(cfg: dict, so: list[str] | None = None) -> list[str]:
             raise ErroPDF(f"relatório(s) não configurado(s): {', '.join(desconhecidos)}")
         nomes = [n for n in nomes if n in so]
     return nomes
+
+
+def _rel(caminho: Path) -> str:
+    try:
+        return Path(caminho).resolve().relative_to(RAIZ).as_posix()
+    except ValueError:
+        return str(caminho)
 
 
 def nome_arquivo_pdf(nome_pdf: str, data: dt.date) -> str:
@@ -336,9 +345,10 @@ def preparar_copia(origem: Path, destino: Path, cfg: dict, gerado_em: dt.datetim
 # ---------------------------------------------------------------------
 # Orquestração
 # ---------------------------------------------------------------------
-def gerar_relatorio(nome: str, cfg_rel: dict, pasta_saida: Path, soffice: Path | None = None,
+def gerar_relatorio(nome: str, cfg_rel: dict, pasta_saida: Path | None, soffice: Path | None = None,
                     agora: dt.datetime | None = None, pasta_gold: Path = GOLD) -> Path | None:
-    """Gera um PDF. Devolve o caminho, ou None se a tabela ficou vazia depois dos filtros."""
+    """Gera um PDF. Devolve o caminho, ou None se a tabela ficou vazia depois dos filtros.
+    pasta_saida None = mesma pasta do XLSX de origem."""
     agora = agora or dt.datetime.now()
     origem = pasta_gold / cfg_rel["arquivo"]
     if not origem.is_file():
@@ -355,9 +365,9 @@ def gerar_relatorio(nome: str, cfg_rel: dict, pasta_saida: Path, soffice: Path |
             print(f"  AVISO: '{nome}' ficou sem linhas depois dos filtros; PDF não gerado.")
             return None
         pdf_tmp = converter_pdf(soffice, copia, tmp)
-        destino = pasta_saida / nome_arquivo_pdf(cfg_rel["nome_pdf"], agora.date())
+        destino = (pasta_saida or origem.parent) / nome_arquivo_pdf(cfg_rel["nome_pdf"], agora.date())
         publicar(pdf_tmp, destino)
-    print(f"  {destino}  ({linhas} linhas, {destino.stat().st_size / 1024:.0f} KB)")
+    print(f"gravado: {_rel(destino)} ({linhas} linhas, {destino.stat().st_size / 1024:.0f} KB)")
     return destino
 
 
@@ -379,13 +389,12 @@ def main(argv: list[str] | None = None) -> int:
         print("Nenhum relatório PDF ativo. Nada a fazer.")
         return 0
 
-    pasta_saida = Path(cfg["pasta_saida"])
-    pasta_saida = pasta_saida if pasta_saida.is_absolute() else RAIZ / pasta_saida
+    pasta_saida = Path(cfg["pasta_saida"]) if cfg["pasta_saida"] else None
+    if pasta_saida and not pasta_saida.is_absolute():
+        pasta_saida = RAIZ / pasta_saida
     falhas = []
-    print(f"Gerando PDF(s): {', '.join(nomes)}")
     try:
         soffice = localizar_soffice()
-        print(f"  LibreOffice: {soffice}")
     except ErroPDF as e:
         print(f"ERRO: {e}")
         return 1

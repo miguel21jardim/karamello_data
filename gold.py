@@ -3,13 +3,14 @@
 Rodar depois do transform.py:
     python gold.py                      # detecta a coleção atual sozinho
     python gold.py --colecao "VERAO 26" # força uma coleção (nome igual ao desc_colecao)
+    python gold.py --detalhe            # + tabela das coleções com venda e linhas por aba
 
-Saída (sobrescreve a cada execução, nomes fixos para o Power BI ler depois):
-    data/gold/01_ranking_produtos.xlsx
-    data/gold/02_cobertura.xlsx
-    data/gold/03_vendas_tamanho_linha.xlsx
-    data/gold/04_ameacas_ruptura.xlsx
-    data/gold/05_valor_medio.xlsx
+Saída (sobrescreve a cada execução, nomes fixos para o Power BI ler depois), uma pasta por relatório:
+    data/gold/ranking_produtos/01_ranking_produtos.xlsx
+    data/gold/cobertura/02_cobertura.xlsx
+    data/gold/vendas_tamanho_linha/03_vendas_tamanho_linha.xlsx
+    data/gold/ameacas_ruptura/04_ameacas_ruptura.xlsx
+    data/gold/valor_medio/05_valor_medio.xlsx
 
 Regras (requerimento validado com o cliente):
     - Escopo: só produtos da coleção atual (inclui as básicas).
@@ -38,13 +39,12 @@ from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from caminhos import CURATED as CUR
+from caminhos import RAW, pasta_relatorio
+from log_etapa import ativar_detalhe, detalhe, titulo
 from regras_cobertura import somente_com_estoque
 from regras_ranking import TOP_N, periodo_mes, rotulo_mes, top_mensal
 
-RAW = Path("data/raw")
-CUR = Path("data/curated")
-GOLD = Path("data/gold")
-GOLD.mkdir(parents=True, exist_ok=True)
 
 JANELA_DIAS = 30        # janela da venda média
 COB_BAIXA = 20          # abaixo disso: baixa cobertura / ameaça
@@ -52,11 +52,13 @@ COB_EXCESSO = 45        # acima disso: excesso
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--colecao", help="força a coleção (texto igual ao desc_colecao do Microvix)")
+ap.add_argument("--detalhe", action="store_true", help="mostra as coleções com venda e as linhas por aba")
 args = ap.parse_args()
+ativar_detalhe(args.detalhe)
 
 con = duckdb.connect()
 for t in ["fato_vendas", "fato_entradas", "fato_estoque", "dim_produto", "dim_loja"]:
-    con.sql(f"create view {t} as select * from read_parquet('{CUR / t}.parquet')")
+    con.sql(f"create view {t} as select * from read_parquet('{(CUR / t).as_posix()}.parquet')")
 
 # dt_inclusao e desc_linha não estão na dim_produto: pega da raw (versão mais recente).
 # O id_colecao vem da dim_produto, que já aplica as correções de ref/colecoes_corrigidas.csv.
@@ -65,7 +67,7 @@ create view prod_extra as
 select try_cast(cod_produto as bigint)        as cod_produto,
        try_cast(dt_inclusao as timestamp)     as dt_inclusao,
        coalesce(nullif(trim(desc_linha), ''), '(sem linha)') as linha
-from read_parquet('{RAW}/LinxProdutos/**/*.parquet', union_by_name = true)
+from read_parquet('{RAW.as_posix()}/LinxProdutos/**/*.parquet', union_by_name = true)
 qualify row_number() over (partition by cod_produto
                            order by try_cast("timestamp" as bigint) desc, _extraido_em desc) = 1
 """)
@@ -77,14 +79,14 @@ DATA_INI_JANELA = DATA_REF - dt.timedelta(days=JANELA_DIAS - 1)
 # ---------------------------------------------------------------------
 # 1. Coleção atual
 # ---------------------------------------------------------------------
-print("\n== Coleções com venda nos últimos 30 dias ==")
-con.sql(f"""
+titulo("Coleções com venda nos últimos 30 dias")
+detalhe(con.sql(f"""
 select p.colecao, p.id_colecao, sum(f.quantidade) as pecas_30d,
        min(x.dt_inclusao)::date as primeira_inclusao
 from fato_vendas f join dim_produto p using (cod_produto) join prod_extra x using (cod_produto)
 where f.data >= DATE '{DATA_INI_JANELA}'
 group by all order by p.id_colecao desc
-""").show()
+""").df().to_string(index=False))
 
 if args.colecao:
     COLECAO = args.colecao.strip()
@@ -97,7 +99,7 @@ else:
     where f.data >= DATE '{DATA_INI_JANELA}' and p.colecao is not null
     order by p.id_colecao desc nulls last limit 1
     """).fetchall()[0][0]
-print(f"Coleção usada: {COLECAO}  (para forçar outra: python gold.py --colecao \"NOME\")")
+print(f"coleção: {COLECAO}" + (" (forçada)" if args.colecao else " (detectada; --colecao \"NOME\" força outra)"))
 
 con.sql(f"""
 create view sku as
@@ -111,8 +113,7 @@ where p.colecao = '{COLECAO.replace("'", "''")}'
 primeira_venda = con.sql("select min(data) from fato_vendas join sku using (cod_produto)").fetchall()[0][0]
 DIAS = max(1, min(JANELA_DIAS, (DATA_REF - primeira_venda).days + 1))
 INI = DATA_REF - dt.timedelta(days=DIAS - 1)
-print(f"Vendas da coleção desde {primeira_venda:%d/%m/%Y} · média diária sobre {DIAS} dias "
-      f"({INI:%d/%m} a {DATA_REF:%d/%m/%Y})")
+print(f"dados até {DATA_REF:%d/%m/%Y} · média diária sobre {DIAS} dias ({INI:%d/%m} a {DATA_REF:%d/%m/%Y})")
 
 
 # nome "limpo" da referência: prefixo comum aos nomes dos SKUs
@@ -163,11 +164,11 @@ NOTA = (f"Coleção {COLECAO} · dados até {DATA_REF:%d/%m/%Y} · gerado em "
         f"{dt.datetime.now():%d/%m/%Y %H:%M}")
 
 
-def salvar(arquivo, abas, nota=NOTA):
+def salvar(relatorio, arquivo, abas, nota=NOTA):
     """abas: lista de (nome_aba, dataframe, {coluna: formato}) ou
     (nome_aba, dataframe, {coluna: formato}, {coluna: máscara booleana}, legenda) para destacar células.
-    nota: texto da linha 1 de cada aba (padrão: NOTA)"""
-    caminho = GOLD / arquivo
+    relatorio: pasta em data/gold (caminhos.RELATORIOS); nota: texto da linha 1 de cada aba (padrão: NOTA)"""
+    caminho = pasta_relatorio(relatorio) / arquivo
     with pd.ExcelWriter(caminho, engine="openpyxl") as xw:
         for nome, df, *_ in abas:
             df.to_excel(xw, sheet_name=nome, index=False, startrow=2)
@@ -200,10 +201,11 @@ def salvar(arquivo, abas, nota=NOTA):
         if len(df):
             ws.auto_filter.ref = f"A3:{get_column_letter(len(df.columns))}{len(df) + 3}"
     wb.save(caminho)
-    print(f"  {caminho}  ({', '.join(f'{a[0]}: {len(a[1])} linhas' for a in abas)})")
+    GRAVADOS.append(f"{caminho.name} ({len(abas[0][1])})")
+    detalhe(f"  {caminho}  ({', '.join(f'{a[0]}: {len(a[1])} linhas' for a in abas)})")
 
 
-print("\nGerando relatórios:")
+GRAVADOS = []   # "arquivo (linhas da 1ª aba)", para a linha final do log
 
 # ---------------------------------------------------------------------
 # Bases por referência (consolidado) e por referência + tamanho + loja
@@ -254,7 +256,7 @@ f1 = {"Peças vendidas": "qtd", "Faturamento líquido (R$)": "R$", "Estoque atua
 NOTA1 = (f"Coleção {COLECAO} · top {TOP_N} por peças vendidas em {rotulo_mes(MES_INI)} "
          f"({MES_INI:%d/%m} a {MES_FIM:%d/%m/%Y}) · estoque atual · gerado em "
          f"{dt.datetime.now():%d/%m/%Y %H:%M}")
-salvar("01_ranking_produtos.xlsx", [("Ranking", r1, f1)], nota=NOTA1)
+salvar("ranking_produtos", "01_ranking_produtos.xlsx", [("Ranking", r1, f1)], nota=NOTA1)
 
 # ---------------------------------------------------------------------
 # Relatório 2: cobertura x vendas (consolidado por referência)
@@ -271,7 +273,7 @@ r2 = r2.sort_values("cobertura", na_position="last").reset_index(drop=True)
 # só referências com estoque atual > 0; filtra antes do destaque, do resumo e do salvar,
 # para que a aba Cobertura, o autofiltro, o Resumo e o amarelo usem as mesmas linhas
 r2, omitidas = somente_com_estoque(r2)
-print(f"  Cobertura: {omitidas} referências com estoque 0 omitidas; {len(r2)} mantidas")
+detalhe(f"  Cobertura: {omitidas} referências com estoque 0 omitidas; {len(r2)} mantidas")
 implantacao = r2["entrada_implantacao"]
 r2 = r2[["referencia", "produto", "linha", "estoque", "pecas_janela", "venda_media_dia",
          "cobertura", "classificacao", "data_entrada", "ultima_venda", "dias_estoque"]].rename(columns={
@@ -286,7 +288,7 @@ resumo2 = (r2.groupby("Classificação").agg(Referências=("Referência", "count
                                            Estoque=("Estoque atual", "sum"))
            .reindex(["Baixa", "Adequada", "Excesso", "Sem venda"]).fillna(0).reset_index())
 assert (r2["Estoque atual"] > 0).all(), "relatório de cobertura com estoque atual <= 0"
-salvar("02_cobertura.xlsx", [
+salvar("cobertura", "02_cobertura.xlsx", [
     ("Cobertura", r2, {"Estoque atual": "qtd", f"Peças vendidas ({DIAS} dias)": "qtd",
                        "Venda média/dia": "dias", "Cobertura (dias)": "dias",
                        "Data de entrada no estoque": "data", "Data da última venda": "data",
@@ -311,7 +313,7 @@ piv = piv.sort_values("Peças vendidas", ascending=False).reset_index().rename(c
 det = (r3.sort_values(["linha", "ordem"])[["linha", "tamanho", "pecas", "pct"]]
        .rename(columns={"linha": "Linha", "tamanho": "Tamanho", "pecas": "Peças vendidas",
                         "pct": "% na linha"}))
-salvar("03_vendas_tamanho_linha.xlsx", [
+salvar("vendas_tamanho_linha", "03_vendas_tamanho_linha.xlsx", [
     ("Grade % por linha", piv, {"Peças vendidas": "qtd", **{t: "pct" for t in ordem_tam}}),
     ("Detalhe", det, {"Peças vendidas": "qtd", "% na linha": "pct"})])
 
@@ -365,7 +367,7 @@ cons = cons[[c for c in renome4 if c not in ("loja", "lojas_com_sobra")]].rename
 
 f4 = {"Estoque atual": "qtd", f"Peças vendidas ({DIAS} dias)": "qtd",
       "Venda média/dia": "dias", "Cobertura (dias)": "dias"}
-salvar("04_ameacas_ruptura.xlsx", [("Por loja", loja, f4), ("Consolidado", cons, f4)])
+salvar("ameacas_ruptura", "04_ameacas_ruptura.xlsx", [("Por loja", loja, f4), ("Consolidado", cons, f4)])
 
 # ---------------------------------------------------------------------
 # Relatório 5: ranking por preço médio (com desconto sobre preço de tabela)
@@ -383,8 +385,8 @@ r5 = r5[["rank", "referencia", "produto", "linha", "pecas", "faturamento", "prec
     "pecas": "Peças vendidas", "faturamento": "Faturamento líquido (R$)",
     "preco_medio": "Preço médio vendido (R$)", "preco_tabela": "Preço médio de tabela (R$)",
     "desconto": "Desconto médio"})
-salvar("05_valor_medio.xlsx", [("Ranking preço médio", r5, {
+salvar("valor_medio", "05_valor_medio.xlsx", [("Ranking preço médio", r5, {
     "Peças vendidas": "qtd", "Faturamento líquido (R$)": "R$", "Preço médio vendido (R$)": "R$",
     "Preço médio de tabela (R$)": "R$", "Desconto médio": "pct"})])
 
-print("\nPronto.")
+print(f"gravados em data/gold: {' · '.join(GRAVADOS)}")

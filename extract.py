@@ -15,10 +15,12 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+from caminhos import CONFIG, RAIZ
 from client import MicrovixClient
+from log_etapa import ativar_detalhe, aviso, detalhe
 
-CFG = yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8"))
-DATA = Path(CFG.get("pasta_dados", "data"))
+CFG = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+DATA = RAIZ / CFG.get("pasta_dados", "data")
 STATE_FILE = DATA / "state.json"
 LIMITE_PRODUTOS = 5000
 LIMITE_ESTOQUE = 10000
@@ -63,26 +65,25 @@ def janelas_mensais(inicio: dt.date, fim: dt.date):
 # ---------- métodos ----------
 def extrair_lojas(cli: MicrovixClient) -> None:
     grupo = cli.chamar("LinxGrupoLojas", Grupo=CFG.get("grupo") or None)
-    print(f"LinxGrupoLojas: {len(grupo)} CNPJs no grupo")
-    print(grupo.to_string(index=False))
+    detalhe(grupo.to_string(index=False))
 
     cnpjs_grupo = set(grupo["CNPJ"].astype(str)) if "CNPJ" in grupo else set()
     faltando = set(CFG["cnpjs"]) - cnpjs_grupo
     if faltando:
-        print(f"ATENÇÃO: CNPJs do config que não aparecem no grupo: {faltando}")
+        aviso(f"CNPJs do config que não aparecem no grupo: {', '.join(sorted(faltando))}")
 
     lojas = [cli.chamar("LinxLojas", cnpjEmp=c) for c in CFG["cnpjs"]]
     destino = DATA / "raw" / "LinxLojas"
     destino.mkdir(parents=True, exist_ok=True)
     pd.concat(lojas, ignore_index=True).to_parquet(destino / "lojas.parquet", index=False)  # snapshot
-    print(f"LinxLojas: {sum(len(x) for x in lojas)} lojas salvas")
+    print(f"lojas: {len(grupo)} CNPJs no grupo, {sum(len(x) for x in lojas)} lojas salvas")
 
 
 def extrair_produtos(cli: MicrovixClient, state: dict) -> None:
     # Cadastro de produto é do portal: basta consultar por um CNPJ.
     cnpj = CFG["cnpjs"][0]
     k = f"LinxProdutos|{cnpj}"
-    ts, lote = state.get(k, 0), 0
+    ts, lote, total = state.get(k, 0), 0, 0
     while True:
         df = cli.chamar(
             "LinxProdutos", cnpjEmp=cnpj,
@@ -94,22 +95,27 @@ def extrair_produtos(cli: MicrovixClient, state: dict) -> None:
         gravar_raw(df, "LinxProdutos", cnpj, f"lote{lote:03d}")
         ts = state[k] = max_ts(df)
         salvar_state(state)  # salva a cada lote: se cair, retoma de onde parou
-        print(f"LinxProdutos lote {lote}: {len(df)} registros (timestamp {ts})")
+        total += len(df)
+        detalhe(f"LinxProdutos lote {lote}: {len(df)} registros (timestamp {ts})")
         if len(df) < LIMITE_PRODUTOS:
             break
+    print(f"produtos: {total:,} registros novos/alterados")
 
 
 def extrair_movimento(cli: MicrovixClient, state: dict) -> None:
     inicio = dt.date.fromisoformat(CFG["inicio_historico"])
+    total, cargas = 0, 0
     for cnpj in CFG["cnpjs"]:
         k = f"LinxMovimento|{cnpj}"
 
         if k not in state:  # carga inicial, mês a mês, timestamp 0
+            cargas += 1
             ts_max = 0
             for ini, fim in janelas_mensais(inicio, HOJE):
                 df = cli.chamar("LinxMovimento", cnpjEmp=cnpj, timestamp=0,
                                 data_inicial=ini.isoformat(), data_fim=fim.isoformat())
-                print(f"{cnpj} {ini:%Y-%m}: {len(df)} linhas")
+                detalhe(f"{cnpj} {ini:%Y-%m}: {len(df)} linhas")
+                total += len(df)
                 if not df.empty:
                     gravar_raw(df, "LinxMovimento", cnpj, f"{ini:%Y%m}")
                     ts_max = max(ts_max, max_ts(df))
@@ -119,16 +125,20 @@ def extrair_movimento(cli: MicrovixClient, state: dict) -> None:
         else:  # incremental: janela inteira, só o que mudou depois do último timestamp
             df = cli.chamar("LinxMovimento", cnpjEmp=cnpj, timestamp=state[k],
                             data_inicial=inicio.isoformat(), data_fim=HOJE.isoformat())
-            print(f"{cnpj} incremental: {len(df)} linhas")
+            detalhe(f"{cnpj} incremental: {len(df)} linhas")
+            total += len(df)
             if not df.empty:
                 gravar_raw(df, "LinxMovimento", cnpj, "inc")
                 state[k] = max_ts(df)
                 salvar_state(state)
+    extra = f" (carga inicial em {cargas} loja(s))" if cargas else ""
+    print(f"movimento: {total:,} linhas novas/alteradas em {len(CFG['cnpjs'])} lojas{extra}")
 
 
 def extrair_estoque(cli: MicrovixClient, state: dict) -> None:
     # retornar_saldo_zero=1: traz todos os produtos da loja (inclusive saldo 0), paginado por
     # timestamp. Os demais filtros são ignorados, mas as datas são obrigatórias na chamada.
+    total = 0
     for cnpj in CFG["cnpjs"]:
         k = f"LinxProdutosDetalhes|{cnpj}"
         ts, lote = state.get(k, 0), 0
@@ -143,15 +153,20 @@ def extrair_estoque(cli: MicrovixClient, state: dict) -> None:
             gravar_raw(df, "LinxProdutosDetalhes", cnpj, f"lote{lote:03d}")
             ts = state[k] = max_ts(df)
             salvar_state(state)
-            print(f"{cnpj} estoque lote {lote}: {len(df)} registros")
+            total += len(df)
+            detalhe(f"{cnpj} estoque lote {lote}: {len(df)} registros")
             if len(df) < LIMITE_ESTOQUE:
                 break
+    print(f"estoque: {total:,} registros novos/alterados em {len(CFG['cnpjs'])} lojas")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("etapa", choices=["lojas", "produtos", "movimento", "estoque", "tudo"])
-    etapa = ap.parse_args().etapa
+    ap.add_argument("--detalhe", action="store_true", help="mostra linhas por loja e por lote")
+    args = ap.parse_args()
+    etapa = args.etapa
+    ativar_detalhe(args.detalhe)
 
     cli = MicrovixClient(CFG["chave"], CFG["url"])
     state = carregar_state()

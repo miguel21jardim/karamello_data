@@ -6,12 +6,15 @@ Rodar depois do transform.py (usa curated/fato_estoque, fato_vendas e dim_produt
     python estoque_historico.py --todas-colecoes     # ciclo de vida de todas as coleções
     python estoque_historico.py --por-deposito       # grava também o saldo diário por depósito
     python estoque_historico.py --forcar             # segue para o ciclo de vida mesmo com acurácia baixa
+    python estoque_historico.py --detalhe            # + contagens, hipóteses, transferências e premissas
 
 Etapas:
     1. data/curated/fato_movimento_estoque.parquet   livro-razão (uma linha por item movimentado)
     2. data/curated/fato_saldo_diario.parquet        saldo diário por dia x CNPJ x SKU
-    3. data/gold/validacao_saldo_estoque.xlsx        saldo reconstruído x Microvix, negativos, transferências
-    4. data/gold/ciclo_vida_*.xlsx e evolucao_estoque_semanal*.xlsx (+ data/gold/parquet/*.parquet)
+    3. data/gold/validacao_estoque/validacao_saldo_estoque.xlsx   saldo reconstruído x Microvix, negativos,
+                                                                  transferências
+    4. data/gold/ciclo_vida/ciclo_vida_*.xlsx e data/gold/evolucao_estoque/evolucao_estoque_semanal*.xlsx
+       (cada pasta com parquet/*.parquet para o Power BI)
 
 Regras e limiares: estoque/config.py. Premissas: README.md (seção "Histórico de estoque").
 Código de saída: 0 ok; 1 erro; 3 acurácia abaixo do mínimo (parou antes do ciclo de vida).
@@ -31,15 +34,17 @@ from estoque.dicionario import dicionario
 from estoque.movimento import construir_movimento, ler_movimento_raw, ler_naturezas
 from estoque.saida import salvar_excel, salvar_parquet
 from estoque.saldo import saldo_diario
+from log_etapa import CODIGO_ALERTA, alerta, ativar_detalhe, aviso, com_detalhe, detalhe
+from log_etapa import titulo as titulo_detalhe
 
 pd.set_option("display.width", 200)
 pd.set_option("display.max_columns", 30)
 
-PREMISSAS = []   # premissas e pontos em aberto, impressos no final
+PREMISSAS = []   # premissas e pontos em aberto, impressas no final (só com --detalhe)
 
 
 def titulo(t):
-    print(f"\n== {t} ==")
+    titulo_detalhe(t)
 
 
 def carregar_lojas() -> dict:
@@ -56,11 +61,11 @@ def conferir_raw(con):
            max(try_cast(dt_update as timestamp)) as ultimo_dt_update
     from read_parquet('{caminho}/**/*.parquet', union_by_name = true) group by 1 order by 1
     """).df()
-    print(df.to_string(index=False))
+    detalhe(df.to_string(index=False))
     velho = pd.to_datetime(df["ultima_extracao"]).min()
     if (pd.Timestamp.now() - velho).days >= 2:
-        PREMISSAS.append(f"ATENÇÃO: a extração mais antiga do LinxMovimento é de {velho:%d/%m/%Y}; rode o "
-                         "extract antes para pegar cancelamentos recentes.")
+        aviso(f"a extração mais antiga do LinxMovimento é de {velho:%d/%m/%Y}; rode o extract antes para "
+              "pegar cancelamentos recentes.")
     return df
 
 
@@ -71,38 +76,38 @@ def main() -> int:
     ap.add_argument("--por-deposito", action="store_true", help="grava também o saldo diário por depósito")
     ap.add_argument("--forcar", action="store_true", help="calcula o ciclo de vida mesmo com acurácia baixa")
     ap.add_argument("--data-fim", help="data final do saldo (AAAA-MM-DD); padrão: último movimento")
+    ap.add_argument("--detalhe", action="store_true", help="mostra contagens, hipóteses e premissas")
     args = ap.parse_args()
+    ativar_detalhe(args.detalhe)
 
     con = duckdb.connect()
     lojas = carregar_lojas()
 
     # ------------------------------------------------------------------ Etapa 1
     titulo("Etapa 1: livro-razão de movimentações (fato_movimento_estoque)")
-    print("Última extração por loja (o upsert pega a versão mais recente de cada item):")
+    detalhe("Última extração por loja (o upsert pega a versão mais recente de cada item):")
     conferir_raw(con)
     raw = ler_movimento_raw(con)
     naturezas = ler_naturezas(con)
     if naturezas is None:
-        print("AVISO: LinxNaturezaOperacao não está ingerida (data/raw/LinxNaturezaOperacao). Sem o campo "
-              "baixar_estoque, vale o sinal padrão da operação e movimentos N ficam sem efeito.")
         PREMISSAS.append("LinxNaturezaOperacao não ingerida: baixar_estoque não foi usado (sinal padrão da "
                          "operação). Hoje não há operação N nem C nos dados, então o impacto é nulo.")
     mov, cont = construir_movimento(raw, naturezas)
-    print(f"Linhas lidas (após upsert): {cont['linhas_lidas']:,}")
-    print(f"  - canceladas: {cont['filtradas_cancelado']:,}")
-    print(f"  - excluídas (não canceladas): {cont['filtradas_excluido_nao_cancelado']:,}")
-    print(f"  = válidas: {cont['linhas_validas']:,}   sem efeito no saldo: {cont['sem_efeito_no_saldo']:,}")
-    print("Por categoria:")
-    print(cont["por_categoria"].to_string(index=False))
-    print(f"Operação N (neutro): {cont['neutro_por_tipo']['linhas'].sum() if len(cont['neutro_por_tipo']) else 0} "
+    detalhe(f"Linhas lidas (após upsert): {cont['linhas_lidas']:,}")
+    detalhe(f"  - canceladas: {cont['filtradas_cancelado']:,}")
+    detalhe(f"  - excluídas (não canceladas): {cont['filtradas_excluido_nao_cancelado']:,}")
+    detalhe(f"  = válidas: {cont['linhas_validas']:,}   sem efeito no saldo: {cont['sem_efeito_no_saldo']:,}")
+    detalhe("Por categoria:")
+    detalhe(cont["por_categoria"].to_string(index=False))
+    detalhe(f"Operação N (neutro): {cont['neutro_por_tipo']['linhas'].sum() if len(cont['neutro_por_tipo']) else 0} "
           f"· C (nota substitutiva, ignorada): {cont['nota_substitutiva']} "
           f"· reservas em aberto (sem efeito): {cont['reserva_valida']} "
           f"· itens em depósito fora do saldo ({', '.join(C.DEPOSITOS_FORA_DO_SALDO)}): "
           f"{cont['deposito_fora_do_saldo']}")
     if len(cont["neutro_por_tipo"]):
-        print(cont["neutro_por_tipo"].to_string(index=False))
+        detalhe(cont["neutro_por_tipo"].to_string(index=False))
     salvar_parquet(C.CURATED / "fato_movimento_estoque.parquet", mov)
-    print(f"fato_movimento_estoque: {len(mov):,} linhas -> data/curated/fato_movimento_estoque.parquet")
+    print(f"livro-razão: {len(mov):,} linhas válidas ({cont['filtradas_cancelado']:,} canceladas fora)")
 
     # ------------------------------------------------------------------ Etapa 2
     titulo("Etapa 2: saldo diário (fato_saldo_diario)")
@@ -110,10 +115,10 @@ def main() -> int:
     data_fim = pd.Timestamp(args.data_fim) if args.data_fim else min(mov["data_movimento"].max(), hoje)
     futuros = mov[mov["data_movimento"] > data_fim]
     if len(futuros):
-        print(f"AVISO: {len(futuros)} movimentos com data após {data_fim:%d/%m/%Y} ficaram de fora.")
+        aviso(f"{len(futuros)} movimentos com data após {data_fim:%d/%m/%Y} ficaram de fora.")
     saldo = saldo_diario(mov, data_fim)
     salvar_parquet(C.CURATED / "fato_saldo_diario.parquet", saldo)
-    print(f"fato_saldo_diario: {len(saldo):,} linhas ({saldo.groupby(['cnpj', 'cod_produto']).ngroups:,} "
+    print(f"saldo diário: {len(saldo):,} linhas ({saldo.groupby(['cnpj', 'cod_produto']).ngroups:,} "
           f"SKU x loja, de {saldo['data'].min():%d/%m/%Y} a {data_fim:%d/%m/%Y})")
     if args.por_deposito:
         sd = saldo_diario(mov, data_fim, chave=C.CHAVE_SALDO + ["deposito"])
@@ -135,28 +140,28 @@ def main() -> int:
 
     g = geral.set_index("indicador")["valor"]
     acuracia = g["pct_batem_com_saldo"]
-    print(f"SKU x loja comparados: {int(g['skus_loja_comparados']):,} · batem: {g['pct_batem']:.2%} "
-          f"· batem entre os que têm saldo: {acuracia:.2%}")
-    print(f"Divergentes: {int(g['skus_loja_divergentes'])} · soma das diferenças absolutas: "
-          f"{g['soma_diferencas_absolutas']:g} pç de {g['pecas_saldo_microvix']:g} pç no Microvix")
-    print(por_loja[["loja", "skus_loja_com_saldo", "pct_batem_com_saldo", "skus_loja_divergentes",
-                    "diferenca_liquida"]].to_string(index=False))
-    print("Hipóteses das divergências:")
-    print(hip[hip["skus_loja"] > 0].to_string(index=False))
-    print(f"Saldo negativo: {len(neg)} SKU x loja tiveram saldo < 0 em algum dia "
-          f"({int((neg['ultimo_dia_negativo'] == data_fim).sum()) if len(neg) else 0} ainda negativos hoje)")
-    if len(neg):
-        print(neg.groupby("hipotese").size().rename("skus_loja").to_string())
-    print("Transferências entre filiais (saída x entrada):")
-    print(res_transf.to_string(index=False))
     dif_vendas = vendas["diferenca"].abs().sum()
-    print(f"Vendas líquidas do livro-razão x fato_vendas: diferença total {dif_vendas:g} pç")
+    print(f"validação: {acuracia:.2%} dos SKU x loja com saldo batem com o Microvix "
+          f"(mínimo {C.ACURACIA_MINIMA:.0%}) · {int(g['skus_loja_divergentes'])} divergentes "
+          f"({g['soma_diferencas_absolutas']:g} pç) · vendas razão x fato_vendas: {dif_vendas:g} pç")
+    if dif_vendas:
+        aviso(f"vendas do livro-razão diferem da fato_vendas em {dif_vendas:g} pç (aba 'Vendas x relatórios')")
+    detalhe(f"SKU x loja comparados: {int(g['skus_loja_comparados']):,} · batem: {g['pct_batem']:.2%}")
+    detalhe(por_loja[["loja", "skus_loja_com_saldo", "pct_batem_com_saldo", "skus_loja_divergentes",
+                      "diferenca_liquida"]].to_string(index=False))
+    detalhe("Hipóteses das divergências:")
+    detalhe(hip[hip["skus_loja"] > 0].to_string(index=False))
+    detalhe(f"Saldo negativo: {len(neg)} SKU x loja tiveram saldo < 0 em algum dia "
+            f"({int((neg['ultimo_dia_negativo'] == data_fim).sum()) if len(neg) else 0} ainda negativos hoje)")
+    if len(neg):
+        detalhe(neg.groupby("hipotese").size().rename("skus_loja").to_string())
+    detalhe("Transferências entre filiais (saída x entrada):")
+    detalhe(res_transf.to_string(index=False))
     inventario_txt = ("LinxProdutosInventario não está ingerida: sem comparação com inventário. A aba "
                       "'Balanços' usa os 'Balanço do item' do Microvix (contagens físicas) como referência.")
     if C.RAW_INVENTARIO.exists():
         inventario_txt = ("LinxProdutosInventario encontrada, mas a comparação ainda não foi implementada "
                           "(formato não validado).")
-    print(inventario_txt)
     PREMISSAS.append(inventario_txt)
 
     resumo = pd.concat([
@@ -191,7 +196,7 @@ def main() -> int:
         return df
 
     comp_l = com_loja(comp)
-    salvar_excel(C.GOLD / "validacao_saldo_estoque.xlsx", [
+    salvar_excel(C.GOLD_VALIDACAO / "validacao_saldo_estoque.xlsx", [
         ("Resumo", resumo),
         ("Por loja", por_loja),
         ("Hipóteses", hip),
@@ -205,14 +210,16 @@ def main() -> int:
         ("Vendas x relatórios", com_loja(vendas)),
         ("Regras e contagens", regras),
     ])
-    salvar_parquet(C.GOLD_PARQUET / "validacao_saldo_estoque.parquet", comp_l)
+    salvar_parquet(C.GOLD_VALIDACAO / "parquet" / "validacao_saldo_estoque.parquet", comp_l)
 
     if pd.isna(acuracia) or acuracia < C.ACURACIA_MINIMA:
-        print(f"\nPAROU: só {acuracia:.2%} dos SKU x loja com saldo batem (mínimo {C.ACURACIA_MINIMA:.0%}). "
-              "Veja data/gold/validacao_saldo_estoque.xlsx. Para seguir mesmo assim: --forcar")
+        msg = (f"só {acuracia:.2%} dos SKU x loja com saldo batem (mínimo {C.ACURACIA_MINIMA:.0%}); "
+               "veja data/gold/validacao_estoque/validacao_saldo_estoque.xlsx")
         if not args.forcar:
+            alerta(msg + ". Ciclo de vida não recalculado (para seguir mesmo assim: --forcar)")
             imprimir_premissas()
-            return 3
+            return CODIGO_ALERTA
+        aviso(msg + ". Seguindo por causa do --forcar")
 
     # ------------------------------------------------------------------ Etapa 4
     titulo("Etapa 4: ciclo de vida")
@@ -224,15 +231,13 @@ def main() -> int:
         colecao = args.colecao.strip() if args.colecao else CV.detectar_colecao_atual(fato_vendas, produtos)
         skus = produtos.loc[produtos["colecao"] == colecao, "cod_produto"]
         escopo = f"coleção {colecao}"
-    print(f"Escopo: {escopo} ({len(skus):,} SKUs cadastrados)")
-    if args.colecao is None and not args.todas_colecoes:
-        print("  (coleção detectada como no gold.py; para outra: --colecao \"NOME\" ou --todas-colecoes)")
+    detalhe(f"Escopo: {escopo} ({len(skus):,} SKUs cadastrados)")
 
     attr = CV.atributos_modelo(produtos)
     sku_ref = produtos[["cod_produto", "referencia"]]
     dias_cob = CV.dias_janela_cobertura(fato_vendas, skus, data_fim)
     base = mov.groupby("cnpj")["data_movimento"].min().to_dict()
-    print(f"Cobertura: venda média sobre {dias_cob} dias até {data_fim:%d/%m/%Y}")
+    detalhe(f"Cobertura: venda média sobre {dias_cob} dias até {data_fim:%d/%m/%Y}")
 
     s = saldo[saldo["cod_produto"].isin(skus)].merge(sku_ref, on="cod_produto", how="left")
     p_loja = CV.preparar_painel(s, "loja")
@@ -260,8 +265,9 @@ def main() -> int:
     sem_ref = attr[cols_attr[:3]].merge(sem_ref, on="referencia", how="inner")
     sem_ref_loja = com_loja(attr[cols_attr[:3]].merge(sem_ref_loja, on="referencia", how="inner"))
 
-    print("Classificação (modelo consolidado):")
-    print(m_ref["classificacao_ciclo_vida"].value_counts().to_string())
+    classes = m_ref["classificacao_ciclo_vida"].value_counts()
+    print(f"ciclo de vida ({escopo}): {len(m_ref):,} modelos · "
+          + ", ".join(f"{k} {v}" for k, v in classes.items()))
 
     saidas = {
         "ciclo_vida_produto": m_ref,
@@ -284,15 +290,19 @@ def main() -> int:
         abas = [(nome, df)]
         if nome == "ciclo_vida_produto":
             abas += [("Dicionário", dic), ("Sobre", sobre)]
-        salvar_excel(C.GOLD / f"{nome}.xlsx", abas)
-        salvar_parquet(C.GOLD_PARQUET / f"{nome}.parquet", df)
-    salvar_excel(C.GOLD / "dicionario_ciclo_vida.xlsx", [("Dicionário", dic), ("Sobre", sobre)])
+        pasta = C.GOLD_EVOLUCAO if nome.startswith("evolucao_") else C.GOLD_CICLO_VIDA
+        salvar_excel(pasta / f"{nome}.xlsx", abas)
+        salvar_parquet(pasta / "parquet" / f"{nome}.parquet", df)
+    salvar_excel(C.GOLD_CICLO_VIDA / "dicionario_ciclo_vida.xlsx", [("Dicionário", dic), ("Sobre", sobre)])
+    print("gravados em data/gold: validacao_estoque/ · ciclo_vida/ · evolucao_estoque/ (Excel + parquet/)")
 
     imprimir_premissas()
     return 0
 
 
 def imprimir_premissas():
+    if not com_detalhe():
+        return
     titulo("Premissas e pontos em aberto")
     fixas = [
         "Sinais: E +, S -, DE -, DS +; N e C sem efeito; reserva (tipo R) sem efeito (estoque/config.py).",

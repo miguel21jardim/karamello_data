@@ -1,10 +1,10 @@
-"""PDF opcional dos relatórios Excel da camada gold (ranking mensal e cobertura de estoque).
+"""PDF dos relatórios Excel da camada gold (ranking mensal e cobertura de estoque).
 
-Lê o XLSX já gerado em data/gold, prepara uma CÓPIA temporária para impressão (só as abas
+Lê o XLSX já gerado em data/gold/<relatório>/, prepara uma CÓPIA temporária para impressão (só as abas
 configuradas, filtros, A4 paisagem, larguras, bordas, cabeçalho/rodapé) e converte com o
 LibreOffice em modo headless. O XLSX original nunca é alterado.
 
-Controle por relatorios_pdf.yaml (versionado). Com "ativo: false" (padrão) não faz nada.
+Controle por relatorios_pdf.yaml (versionado). Com "ativo: false" não faz nada.
 O caminho do LibreOffice pode ser informado na chave "soffice" do config.yaml local.
 
 Uso:

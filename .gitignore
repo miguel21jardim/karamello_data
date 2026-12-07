@@ -3,6 +3,7 @@ config.yaml
 
 # Dados e saídas (contêm dados de clientes / são gerados)
 data/
+# layout antigo (antes de dez/2026); as saídas agora ficam em data/gold
 /saidas/
 
 # Python

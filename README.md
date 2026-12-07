@@ -11,30 +11,59 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
                                     │
                            transform.py
                                     ▼
-                                 data/curated   (fato_vendas, fato_estoque, dim_produto, dim_loja)
+                                 data/curated   (fato_vendas, fato_estoque, dim_produto, dim_loja, ...)
                                     │
-                    ┌───────────────┴───────────────┐
-                 gold.py                    relatorio_excel.py
-                    ▼                               ▼
-              data/gold/*.xlsx            saidas/relatorio_karamello_AAAA-MM-DD.xlsx
-       (gestão de estoque da coleção)          (relatório de vendas para o negócio)
+     gold.py · relatorio_excel.py · estoque_historico.py · proposta_transferencia.py
+     comparativo_diario.py · pdf_relatorios.py
+                                    ▼
+                                 data/gold/<relatório>/   (Excel, PDF e, quando há, parquet/)
+                                    │
+                          limpar_saidas.py   (apaga as saídas com data antigas; retencao.yaml)
 ```
+
+Todas as saídas para o negócio ficam em `data/gold`, **uma pasta por relatório** (lista em `caminhos.py`):
+
+| Pasta em `data/gold/` | Gerado por | Arquivos |
+|---|---|---|
+| `ranking_produtos/` | `gold.py`, `pdf_relatorios.py` | `01_ranking_produtos.xlsx`, `ranking_produtos_AAAA-MM-DD.pdf` |
+| `cobertura/` | `gold.py`, `pdf_relatorios.py` | `02_cobertura.xlsx`, `cobertura_estoque_AAAA-MM-DD.pdf` |
+| `vendas_tamanho_linha/` | `gold.py` | `03_vendas_tamanho_linha.xlsx` |
+| `ameacas_ruptura/` | `gold.py` | `04_ameacas_ruptura.xlsx` |
+| `valor_medio/` | `gold.py` | `05_valor_medio.xlsx` |
+| `relatorio_karamello/` | `relatorio_excel.py` | `relatorio_karamello_AAAA-MM-DD.xlsx` |
+| `comparativo_diario/` | `comparativo_diario.py` | `comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf` |
+| `validacao_estoque/` | `estoque_historico.py` | `validacao_saldo_estoque.xlsx`, `parquet/` |
+| `ciclo_vida/` | `estoque_historico.py` | `ciclo_vida_produto.xlsx`, `_produto_loja`, `_sku`, `dicionario_ciclo_vida.xlsx`, `parquet/` |
+| `evolucao_estoque/` | `estoque_historico.py` | `evolucao_estoque_semanal.xlsx` e `_loja`, `parquet/` |
+| `transferencias/` | `proposta_transferencia.py` | `proposta_transferencia_AAAA-MM-DD.xlsx`, `transferencia_lojas_*.pdf`, `transferencia_matriz_*.pdf` |
+
+Arquivos de **nome fixo** são sobrescritos a cada execução (o Power BI lê sempre o mesmo caminho). Arquivos
+**com data** guardam as últimas rodadas e são limpos pelo `limpar_saidas.py` (ver [Limpeza das saídas](#limpeza-das-saídas-com-data)).
+
+> **Mudança de dez/2026:** antes, os relatórios ficavam soltos em `data/gold/`, os PDFs em `data/gold/pdf/`,
+> os Parquet em `data/gold/parquet/` e o relatório Karamello e o comparativo em `saidas/`. O
+> `migrar_saidas.py` move o histórico (`python migrar_saidas.py` mostra, `--executar` move). **Fontes do Power
+> BI** que apontavam para `data/gold/*.xlsx` ou `data/gold/parquet/*.parquet` precisam ser reapontadas para a
+> pasta do relatório (ex.: `data/gold/parquet/ciclo_vida_sku.parquet` → `data/gold/ciclo_vida/parquet/ciclo_vida_sku.parquet`).
 
 ## Scripts
 
 | Script | O que faz |
 |---|---|
-| `run_pipeline.py` | Orquestra a rotina completa (extract → transform → gold → relatório) com log, trava e código de saída. `run_pipeline.bat` é o ponto de entrada do Agendador e `agendar_tarefa.ps1` registra a tarefa. |
+| `run_pipeline.py` | Orquestra a rotina completa (extract → transform → relatórios → pdf → limpeza) com dependências entre etapas, status por etapa, log enxuto + log de detalhe, trava e código de saída. `run_pipeline.bat` é o ponto de entrada do Agendador e `agendar_tarefa.ps1` registra a tarefa. Ver [Rotina de atualização](#rotina-de-atualização-run_pipeline). |
+| `caminhos.py` / `log_etapa.py` | Caminhos do projeto (camadas e pastas dos relatórios) e convenção de saída das etapas (`AVISO:`, `ALERTA:`, `ERRO:`, `--detalhe`). |
+| `limpar_saidas.py` | Apaga as saídas com data antigas em `data/gold/<relatório>/` e os logs antigos, pelas regras de `retencao.yaml`. Roda no fim do pipeline. |
+| `migrar_saidas.py` | Migração única do layout antigo (`saidas/`, `data/gold/pdf`, `data/gold/parquet`) para uma pasta por relatório. |
 | `client.py` | Cliente mínimo da WebApi Microvix: monta o XML, faz a chamada e converte o retorno em DataFrame. |
 | `extract.py` | Extração para a camada raw. Etapas: `lojas`, `produtos`, `movimento`, `estoque` ou `tudo`. A primeira carga de movimento vai mês a mês; depois é incremental pelo `timestamp`, guardado em `data/state.json`. |
-| `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda/devolução, de-paras de `ref/` e checagens (vendas por mês e por loja, pendências de cadastro). |
+| `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda/devolução, de-paras de `ref/` e pendências de cadastro (só aparecem quando existem). `--detalhe` mostra vendas por mês e por loja para conferir com o Microvix. |
 | `gold.py` | Relatórios de estoque da coleção atual: ranking mensal de produtos (top 20), cobertura, vendas por tamanho/linha, ameaças de ruptura e valor médio. |
-| `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio. |
-| `pdf_relatorios.py` | PDF opcional dos relatórios de ranking e de cobertura para imprimir e mandar por WhatsApp (LibreOffice headless). Desligado por padrão; ver [PDF dos relatórios](#pdf-dos-relatórios-opcional). |
+| `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio (`data/gold/relatorio_karamello/`). |
+| `pdf_relatorios.py` | PDF dos relatórios de ranking e de cobertura para imprimir e mandar por WhatsApp (LibreOffice headless), na pasta de cada relatório. Ver [PDF dos relatórios](#pdf-dos-relatórios). |
 | `estoque_historico.py` | Histórico de estoque: livro-razão de movimentações, saldo diário reconstruído, validação contra o Microvix e ciclo de vida dos produtos. Lógica em `estoque/`, regras e limiares em `estoque/config.py`. Detalhes na seção [Histórico de estoque e ciclo de vida](#histórico-de-estoque-e-ciclo-de-vida). |
 | `proposta_transferencia.py` | Proposta de transferência (pedido T1 v3.1): Loja → Loja e Matriz → Lojas, em um Excel e dois PDFs. Lógica em `transferencias/`, parâmetros em `transferencias.yaml`. Detalhes na seção [Proposta de transferência entre lojas](#proposta-de-transferência-entre-lojas). |
-| `comparativo_diario.py` | Vendas dia a dia do mês atual x mesmo mês do ano anterior (valor, peças, acumulado e variação), com dados **até o dia anterior**, em `saidas/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf` (A4 paisagem, uma página; PDF pelo LibreOffice, como o `pdf_relatorios.py`). Roda todo dia como etapa `comparativo` do pipeline (`run_pipeline.bat --so comparativo`). O ano anterior vem da `fato_vendas` quando ela cobre o mês; antes de jul/2027, da extração de vendas do Alterdata (`data/raw/import/extracao_vendas.xlsx`, colunas `VEN_*`: natureza 41 soma e 21 (devolução) subtrai, valor = `VEN_LIQUIDO`, sem a filial 05 Atacado e sem lançamentos de acerto com valor por peça acima de 3x o preço de tabela; a primeira leitura grava um cache em `data/curated/alterdata_extracao_vendas.parquet`, refeito quando o xlsx muda). Uso: `python comparativo_diario.py [--mes 2026-12] [--ate AAAA-MM-DD] [--legado arquivo.xlsx] [--sem-pdf]`. Testes: `python -m unittest tests.test_comparativo_diario -v`. |
-| `dashboards/` | Dashboard de performance de produto (Streamlit): produtos, tamanhos, categorias e cores. Abrir com `dashboardsbrir_dashboard.bat`. Detalhes em `dashboards/README.md`. |
+| `comparativo_diario.py` | Vendas dia a dia do mês atual x mesmo mês do ano anterior (valor, peças, acumulado e variação), com dados **até o dia anterior**, em `data/gold/comparativo_diario/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf` (A4 paisagem, uma página; PDF pelo LibreOffice, como o `pdf_relatorios.py`). Roda todo dia como etapa `comparativo` do pipeline (`run_pipeline.bat --so comparativo`). O ano anterior vem da `fato_vendas` quando ela cobre o mês; antes de jul/2027, da extração de vendas do Alterdata (`data/raw/import/extracao_vendas.xlsx`, colunas `VEN_*`: natureza 41 soma e 21 (devolução) subtrai, valor = `VEN_LIQUIDO`, sem a filial 05 Atacado e sem lançamentos de acerto com valor por peça acima de 3x o preço de tabela; a primeira leitura grava um cache em `data/curated/alterdata_extracao_vendas.parquet`, refeito quando o xlsx muda). Uso: `python comparativo_diario.py [--mes 2026-12] [--ate AAAA-MM-DD] [--legado arquivo.xlsx] [--sem-pdf]`. Testes: `python -m unittest tests.test_comparativo_diario -v`. |
+| `dashboards/` | Dashboard de performance de produto (Streamlit): produtos, tamanhos, categorias e cores. Abrir com `dashboards\abrir_dashboard.bat`. Detalhes em `dashboards/README.md`. |
 | `check.py` | Conferência rápida da camada raw (usada para validar as regras de venda). |
 | `conferir_referencia.py` | Diagnóstico de estoque de uma referência por variação e loja. Uso: `python conferir_referencia.py 012127` |
 | `verificar_clientes.py` | Compara a base de clientes legada com o cadastro do Microvix (`--atualizar` baixa o cadastro de novo). |
@@ -68,6 +97,7 @@ python estoque_historico.py                       # coleção atual (mesma detec
 python estoque_historico.py --colecao "VERAO 26"  # força uma coleção
 python estoque_historico.py --todas-colecoes      # todas as coleções
 python estoque_historico.py --por-deposito        # grava também o saldo diário por depósito
+python estoque_historico.py --detalhe             # + contagens, hipóteses de divergência e premissas
 python -m unittest discover -s tests -v           # testes das regras (dados sintéticos)
 ```
 
@@ -78,12 +108,12 @@ cada execução (leva uns 20 segundos).
 |---|---|
 | `data/curated/fato_movimento_estoque.parquet` | Livro-razão: um item movimentado por linha, com `categoria_movimento` e `quantidade_com_sinal` |
 | `data/curated/fato_saldo_diario.parquet` | Dia x CNPJ x SKU: saldo de abertura e fechamento, entradas, saídas, vendas brutas/líquidas, devoluções, trocas, compras, transferências e ajustes |
-| `data/gold/validacao_saldo_estoque.xlsx` | Saldo reconstruído x saldo do Microvix, hipóteses das divergências, saldos negativos, transferências sem par, balanços, vendas x `fato_vendas` |
-| `data/gold/ciclo_vida_produto.xlsx` | Modelo (referência) consolidado, com abas de dicionário e parâmetros |
-| `data/gold/ciclo_vida_produto_loja.xlsx` / `ciclo_vida_sku.xlsx` | Modelo x loja / SKU x loja |
-| `data/gold/evolucao_estoque_semanal.xlsx` (e `_loja`) | Curva de vida: modelo x semana com saldo médio, entradas, vendas líquidas e cobertura |
-| `data/gold/dicionario_ciclo_vida.xlsx` | Definição de cada coluna |
-| `data/gold/parquet/*.parquet` | As mesmas tabelas em Parquet, para o Power BI |
+| `data/gold/validacao_estoque/validacao_saldo_estoque.xlsx` | Saldo reconstruído x saldo do Microvix, hipóteses das divergências, saldos negativos, transferências sem par, balanços, vendas x `fato_vendas` |
+| `data/gold/ciclo_vida/ciclo_vida_produto.xlsx` | Modelo (referência) consolidado, com abas de dicionário e parâmetros |
+| `data/gold/ciclo_vida/ciclo_vida_produto_loja.xlsx` / `ciclo_vida_sku.xlsx` | Modelo x loja / SKU x loja |
+| `data/gold/evolucao_estoque/evolucao_estoque_semanal.xlsx` (e `_loja`) | Curva de vida: modelo x semana com saldo médio, entradas, vendas líquidas e cobertura |
+| `data/gold/ciclo_vida/dicionario_ciclo_vida.xlsx` | Definição de cada coluna |
+| `data/gold/<pasta>/parquet/*.parquet` | As mesmas tabelas em Parquet, para o Power BI, na pasta de cada relatório |
 
 As planilhas novas têm o cabeçalho na linha 1 (sem título acima), para o Power BI ler sem ajuste.
 
@@ -110,7 +140,7 @@ compensado entre Bangu e Méier e casos isolados da Matriz. Os ~277 SKU x loja c
 negativos também no Microvix. Os negativos temporários vêm de vendas sem estoque no sistema, corrigidas pelo
 balanço de 09/09. Há transferências enviadas há mais de 7 dias sem entrada no destino (quase todas para a
 Matriz), listadas na aba "Transferências sem par". Se a acurácia cair abaixo de 95%, o script para antes do
-ciclo de vida (código de saída 3; `--forcar` ignora).
+ciclo de vida (código de saída 3, ALERTA no pipeline; `--forcar` ignora).
 
 **Ciclo de vida.** Modelo = referência. Escopo padrão: coleção atual. Cobertura = saldo / venda média diária
 dos últimos 30 dias (faixas do `gold.py`: baixa < 20, adequada 20–45, excesso > 45). Classificação, na
@@ -141,7 +171,7 @@ run_pipeline.bat --so transferencias
 python -m unittest tests.test_transferencias -v
 ```
 
-Saída em `data/gold/transferencias/` (com data, para guardar o histórico das rodadas; no mesmo dia sobrescreve):
+Saída em `data/gold/transferencias/` (com data; no mesmo dia sobrescreve; a limpeza guarda os últimos 7 dias):
 
 | Arquivo | Para quem | Conteúdo |
 |---|---|---|
@@ -149,8 +179,9 @@ Saída em `data/gold/transferencias/` (com data, para guardar o histórico das r
 | `transferencia_lojas_AAAA-MM-DD.pdf` | gestão / operação | Loja → Loja: Resumo, Proposta por SKU e separação, uma loja de origem por página |
 | `transferencia_matriz_AAAA-MM-DD.pdf` | gestão / operação | Matriz → Lojas: Resumo, Proposta por SKU e separação na Matriz, uma loja de destino por página |
 
-Código de saída: `0` ok, `1` erro, `3` algum critério de aceite automático falhou (os arquivos são gravados
-mesmo assim; ver a aba Notas).
+Código de saída: `0` ok, `1` erro, `3` alerta: algum critério de aceite automático falhou ou o PDF não pôde ser
+gerado (o Excel é gravado mesmo assim; ver a aba Notas). No log aparecem a contagem dos critérios e só os
+que deram FALHA; `--detalhe` lista todos.
 
 **Regras** (Anexo T1 v3.1; limites em `transferencias.yaml`). Não se usa Cobertura em nenhuma regra nem coluna.
 
@@ -206,25 +237,85 @@ pip install -r requirements.txt
 copy config.example.yaml config.yaml    # depois preencha a chave e os CNPJs
 ```
 
-Rotina de atualização (tudo de uma vez, com log em `logs/`):
+### Rotina de atualização (`run_pipeline`)
 
 ```bash
-run_pipeline.bat                       # extract tudo -> transform -> gold -> relatorio -> estoque -> transferencias -> comparativo -> pdf
+run_pipeline.bat                       # rotina completa
 run_pipeline.bat --a-partir transform  # retoma a partir de uma etapa
-run_pipeline.bat --so gold             # roda só uma etapa
+run_pipeline.bat --so gold pdf         # só as etapas indicadas
+run_pipeline.bat --sem-pdf             # sem PDFs (o Excel sai normalmente)
+run_pipeline.bat --colecao "VERAO 26"  # força a coleção no gold e no estoque
+run_pipeline.bat --detalhe             # etapas com as tabelas de diagnóstico
+run_pipeline.bat --dry-run             # mostra o que rodaria e confere os pré-requisitos, sem rodar
 ```
 
-O `run_pipeline.py` interrompe tudo se `extract` ou `transform` falhar. `gold` e `relatorio` rodam
-independentes uns dos outros (`estoque` e `pdf` também). Uma trava (`data/pipeline.lock`) impede duas execuções ao mesmo tempo, e logs
-com mais de 30 dias são apagados. Código de saída: `0` ok, `1` alguma etapa falhou, `2` já estava rodando.
-Se der `PermissionError`, quase sempre é uma planilha de saída aberta no Excel.
+| Etapa | Script | Depende de |
+|---|---|---|
+| `extract` (crítica) | `extract.py tudo` | — |
+| `transform` (crítica) | `transform.py` | extract |
+| `gold` | `gold.py` | transform |
+| `relatorio` | `relatorio_excel.py` | transform |
+| `estoque` | `estoque_historico.py` | transform |
+| `transferencias` | `proposta_transferencia.py` | transform, estoque (usa a `fato_movimento_estoque`) |
+| `comparativo` | `comparativo_diario.py` | transform |
+| `pdf` | `pdf_relatorios.py` | gold |
+| `limpeza` | `limpar_saidas.py` | — (roda sempre, mesmo depois de uma falha) |
 
-### PDF dos relatórios (opcional)
+- **Status de cada etapa:** `OK` · `ALERTA` (terminou com ressalva, código 3: PDF não gerado, acurácia do
+  estoque baixa, critério de aceite das transferências) · `FALHA` · `PULADA` (uma dependência não teve sucesso,
+  ou o pipeline foi interrompido). Falha em etapa crítica interrompe o resto (a limpeza ainda roda). Com `--so`,
+  dependências fora da lista contam como atendidas.
+- **Pré-requisitos**, conferidos antes de começar: bibliotecas do `requirements.txt`, `config.yaml` com a chave
+  (se tiver `extract`), `data/curated` (se pular o `transform`) e LibreOffice. Sem LibreOffice os PDFs são
+  desligados sozinhos e as etapas que os geram terminam em `ALERTA`, com o Excel gravado.
+- **Tempo máximo** por etapa (60 min no extract, 30 nas demais): passou disso, a etapa é encerrada como `FALHA`.
+- **Trava:** `data/pipeline.lock` (PID e hora) impede duas execuções juntas; lock de processo que já morreu é
+  liberado sozinho.
+- **Logs:** `logs/pipeline_AAAAMMDD_HHMMSS.log` é o enxuto: o que cada etapa gravou, avisos, a última linha do
+  erro e uma tabela de resumo no fim. `logs/detalhe/pipeline_..._detalhe.log` tem a saída completa (com
+  tracebacks). As etapas só imprimem as tabelas de diagnóstico com `--detalhe`.
+- **Código de saída:** `0` ok · `1` alguma etapa falhou · `2` já estava rodando · `3` concluído com alertas.
+  Se der `PermissionError`, quase sempre é uma planilha ou PDF de saída aberto.
 
-Gera, em `data/gold/pdf/`:
+Exemplo do fim do log:
 
-- `ranking_produtos_AAAA-MM-DD.pdf`: aba `Ranking` de `data/gold/01_ranking_produtos.xlsx` (top 20 do mês);
-- `cobertura_estoque_AAAA-MM-DD.pdf`: aba `Cobertura` de `data/gold/02_cobertura.xlsx`.
+```
+Resumo:
+  extract         OK          8s
+  transform       OK          0s
+  ...
+  comparativo     OK          1s  1 aviso(s)
+  pdf             OK          2s
+  limpeza         OK          0s
+Resultado: CONCLUÍDO em 0.6 min · log: logs/pipeline_20261207_142058.log
+```
+
+### Limpeza das saídas com data
+
+As saídas com data no nome (`<nome>_AAAA-MM-DD.xlsx/.pdf`) se acumulam a cada rodada. A etapa `limpeza`
+(`limpar_saidas.py`) deixa em cada pasta de `data/gold/<relatório>/`, por tipo de arquivo:
+
+- sempre o **mais recente** (se o pipeline parar, o último relatório não some);
+- os dos **últimos 3 dias** (7 nas transferências);
+- no comparativo diário, o **último de cada mês fechado**;
+- tipos que não aparecem há mais de 30 dias (nomes antigos) saem por inteiro.
+
+Arquivos de nome fixo, subpastas (`parquet/`) e tudo fora de `data/gold` nunca são tocados. Também apaga os
+logs com mais de 30 dias (detalhe: 7). As regras ficam em `retencao.yaml`. Arquivo aberto no Excel não é
+apagado e a etapa termina em `ALERTA`.
+
+```bash
+python limpar_saidas.py --simular      # mostra o que apagaria
+python limpar_saidas.py                # apaga
+python -m unittest tests.test_retencao -v
+```
+
+### PDF dos relatórios
+
+Gera, na pasta de cada relatório:
+
+- `data/gold/ranking_produtos/ranking_produtos_AAAA-MM-DD.pdf`: aba `Ranking` do `01_ranking_produtos.xlsx` (top 20 do mês);
+- `data/gold/cobertura/cobertura_estoque_AAAA-MM-DD.pdf`: aba `Cobertura` do `02_cobertura.xlsx`.
 
 Todos em A4 paisagem, com cabeçalho da tabela e nota/legenda repetidos em toda página,
 bordas finas e "Página X de Y". Rodar de novo no mesmo dia sobrescreve. O XLSX original não é alterado:
@@ -232,10 +323,10 @@ o layout é aplicado numa cópia temporária.
 
 - **Pré-requisito:** LibreOffice instalado. O script procura o `soffice.exe` na chave `soffice` do
   `config.yaml` (opcional), depois no `PATH` e em `C:\Program Files\LibreOffice\program\`.
-- **Ligar:** em `relatorios_pdf.yaml` (versionado), troque `ativo: false` por `ativo: true`. Larguras de
+- **Ligar/desligar:** `ativo` em `relatorios_pdf.yaml` (versionado; hoje ligado). Larguras de
   coluna, filtros (cobertura: só estoque atual > 0), bordas e título ficam no mesmo arquivo, um bloco por
   relatório (cada um com seu `ativo`).
-- **Rodar:** a etapa `pdf` roda no fim do pipeline (desligada, termina sem fazer nada). Avulso:
+- **Rodar:** a etapa `pdf` roda depois do `gold` no pipeline. Avulso:
 
 ```bash
 run_pipeline.bat --so pdf              # depois de o gold já ter rodado
@@ -243,8 +334,8 @@ python pdf_relatorios.py --so ranking
 python pdf_relatorios.py --so cobertura
 ```
 
-Se a etapa falhar (LibreOffice ausente, PDF aberto num leitor), o pipeline termina "com falhas", mas os
-Excel continuam intactos. Testes: `python -m unittest tests.test_pdf -v`.
+Sem LibreOffice, o pipeline desliga os PDFs e a etapa fica em `ALERTA`; PDF aberto num leitor faz a etapa
+falhar. Os Excel continuam intactos nos dois casos. Testes: `python -m unittest tests.test_pdf -v`.
 
 ### Agendamento (Agendador de Tarefas do Windows)
 
@@ -256,9 +347,10 @@ powershell -ExecutionPolicy Bypass -File .\agendar_tarefa.ps1 -Remover
 
 Cria a tarefa "Karamello Pipeline", que roda `run_pipeline.bat` com o seu usuário quando ele está logado.
 Se o PC estiver desligado no horário, ela roda assim que possível. Para conferir, use
-`Get-ScheduledTaskInfo -TaskName 'Karamello Pipeline'` (`LastTaskResult` 0 = sucesso) e o log mais recente em `logs/`.
+`Get-ScheduledTaskInfo -TaskName 'Karamello Pipeline'` (`LastTaskResult`: 0 = sucesso, 3 = com alertas,
+1 = alguma etapa falhou, 2 = já estava rodando) e o log mais recente em `logs/`.
 
 ## Dados e segredos
 
-`config.yaml` (tem a chave da API), `data/` e `saidas/` **não são versionados**, porque têm dados de
+`config.yaml` (tem a chave da API), `data/` e `logs/` **não são versionados**, porque têm dados de
 clientes e arquivos gerados. Use `config.example.yaml` como modelo.

@@ -41,9 +41,17 @@ GOLD = RAIZ / "data" / "gold"            # o "arquivo" de cada relatório é rel
 LINHA_CAB = 3            # cabeçalho da tabela no layout do gold.py (linhas 1-2: nota e legenda)
 LARGURA_MAX = 45         # largura automática máxima, igual ao gold.py
 TIMEOUT_S = 120
+# Onde procurar quando o soffice não está no PATH (o Agendador do Windows e alguns terminais/lançadores do
+# Linux rodam com um PATH reduzido). Caminhos que não existem no sistema são simplesmente ignorados.
 CAMINHOS_SOFFICE = [
     Path(r"C:\Program Files\LibreOffice\program\soffice.exe"),
     Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
+    Path("/usr/bin/soffice"),
+    Path("/usr/local/bin/soffice"),
+    Path("/usr/lib/libreoffice/program/soffice"),
+    Path("/opt/libreoffice/program/soffice"),
+    Path("/snap/bin/libreoffice"),
+    Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"),
 ]
 OPERADORES = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le,
               "==": operator.eq, "!=": operator.ne}
@@ -123,7 +131,7 @@ def nome_arquivo_pdf(nome_pdf: str, data: dt.date) -> str:
 # LibreOffice
 # ---------------------------------------------------------------------
 def localizar_soffice(config_local: Path = CONFIG_LOCAL) -> Path:
-    """config.yaml (chave soffice) -> PATH -> caminhos padrão do Windows."""
+    """config.yaml (chave soffice) -> PATH -> caminhos padrão (Windows, Linux e macOS)."""
     if Path(config_local).exists():
         with open(config_local, encoding="utf-8") as f:
             local = yaml.safe_load(f) or {}
@@ -138,8 +146,22 @@ def localizar_soffice(config_local: Path = CONFIG_LOCAL) -> Path:
     for p in CAMINHOS_SOFFICE:
         if p.is_file():
             return p
-    raise ErroPDF("LibreOffice (soffice.exe) não encontrado. Instale o LibreOffice ou informe o caminho "
-                  "na chave 'soffice' do config.yaml (ex.: C:\\Program Files\\LibreOffice\\program\\soffice.exe)")
+    raise ErroPDF("LibreOffice (soffice) não encontrado no PATH nem nos caminhos padrão. Instale o LibreOffice "
+                  "ou informe o caminho na chave 'soffice' do config.yaml (ex.: "
+                  "C:\\Program Files\\LibreOffice\\program\\soffice.exe ou /usr/bin/soffice)")
+
+
+PATH_SISTEMA = ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+
+def ambiente_soffice() -> dict:
+    """Ambiente para chamar o LibreOffice. No Linux/macOS o soffice é um script de shell que usa dirname, sed,
+    grep etc.: com um PATH reduzido (Agendador, lançadores), garante os diretórios padrão do sistema."""
+    env = dict(os.environ)
+    if os.name != "nt":
+        atual = [d for d in env.get("PATH", "").split(os.pathsep) if d]
+        env["PATH"] = os.pathsep.join(atual + [d for d in PATH_SISTEMA if d not in atual])
+    return env
 
 
 def converter_pdf(soffice: Path, xlsx: Path, pasta: Path, timeout: int = TIMEOUT_S) -> Path:
@@ -149,12 +171,13 @@ def converter_pdf(soffice: Path, xlsx: Path, pasta: Path, timeout: int = TIMEOUT
            "--convert-to", "pdf", "--outdir", str(pasta), str(xlsx)]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              encoding="utf-8", errors="replace")
+                              encoding="utf-8", errors="replace", env=ambiente_soffice())
     except subprocess.TimeoutExpired:
         raise ErroPDF(f"o LibreOffice não terminou a conversão em {timeout}s") from None
     pdf = pasta / (xlsx.stem + ".pdf")
     if not pdf.is_file() or pdf.stat().st_size == 0:
-        detalhe = (proc.stderr or proc.stdout or "").strip()
+        detalhe = " | ".join(x.strip() for x in (proc.stderr or proc.stdout or "").splitlines() if x.strip())
+        detalhe = detalhe if len(detalhe) <= 300 else detalhe[:297] + "..."     # uma linha só no log
         raise ErroPDF(f"o LibreOffice não gerou o PDF (código {proc.returncode}). {detalhe}".strip())
     with open(pdf, "rb") as f:
         if f.read(4) != b"%PDF":

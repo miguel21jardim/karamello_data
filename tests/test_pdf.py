@@ -7,6 +7,7 @@ Rodar da raiz do repositório:
 O teste de integração com o LibreOffice é ignorado automaticamente se ele não estiver instalado.
 """
 import datetime as dt
+import os
 import hashlib
 import sys
 import tempfile
@@ -392,6 +393,26 @@ class TestSoffice(TmpTestCase):
                 mock.patch.object(P, "CAMINHOS_SOFFICE", [self.tmp / "nada.exe"]):
             with self.assertRaisesRegex(P.ErroPDF, "não encontrado"):
                 P.localizar_soffice(self.tmp / "sem.yaml")
+
+    def test_caminho_padrao_quando_fora_do_path(self):
+        # PATH reduzido (Agendador, lançador): acha pelo caminho padrão do sistema
+        exe = self.tmp / "soffice"
+        exe.write_text("")
+        with mock.patch.object(P.shutil, "which", return_value=None), \
+                mock.patch.object(P, "CAMINHOS_SOFFICE", [self.tmp / "nada.exe", exe]):
+            self.assertEqual(P.localizar_soffice(self.tmp / "sem.yaml"), exe)
+
+    @unittest.skipIf(os.name == "nt", "PATH do sistema só é completado fora do Windows")
+    def test_ambiente_completa_path_reduzido(self):
+        with mock.patch.dict(P.os.environ, {"PATH": "/nao_existe"}):
+            dirs = P.ambiente_soffice()["PATH"].split(os.pathsep)
+        self.assertEqual(dirs[0], "/nao_existe")
+        self.assertIn("/usr/bin", dirs)
+        self.assertIn("/bin", dirs)
+
+    def test_caminhos_padrao_incluem_linux(self):
+        self.assertIn(Path("/usr/bin/soffice"), P.CAMINHOS_SOFFICE)
+        self.assertIn(Path("/usr/lib/libreoffice/program/soffice"), P.CAMINHOS_SOFFICE)
 
 
 class TestFiltroGold(unittest.TestCase):

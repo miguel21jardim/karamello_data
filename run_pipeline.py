@@ -323,6 +323,7 @@ def rodar_etapa(etapa: Etapa, opcoes: Opcoes, log: Log, cwd: Path = RAIZ) -> Res
     if status == OK and etapa.gera_pdf and opcoes.sem_pdf and opcoes.motivo_sem_pdf:
         status, obs = ALERTA, f"PDF não gerado ({opcoes.motivo_sem_pdf})"
 
+    obs = obs if len(obs) <= 200 else obs[:197] + "..."
     log(f"<== {etapa.nome} {status} em {duracao:.0f}s" + (f" · {obs}" if obs and status != OK else ""))
     if status == FALHA:
         if filtro.excecao:

@@ -56,7 +56,7 @@ Arquivos de **nome fixo** são sobrescritos a cada execução (o Power BI lê se
 | `migrar_saidas.py` | Migração única do layout antigo (`saidas/`, `data/gold/pdf`, `data/gold/parquet`) para uma pasta por relatório. |
 | `client.py` | Cliente mínimo da WebApi Microvix: monta o XML, faz a chamada e converte o retorno em DataFrame. |
 | `extract.py` | Extração para a camada raw. Etapas: `lojas`, `produtos`, `movimento`, `estoque` ou `tudo`. A primeira carga de movimento vai mês a mês; depois é incremental pelo `timestamp`, guardado em `data/state.json`. |
-| `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda/devolução, de-paras de `ref/` e pendências de cadastro (só aparecem quando existem). `--detalhe` mostra vendas por mês e por loja para conferir com o Microvix. |
+| `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda (vendas − devoluções − trocas, valor = `valor_total` do Microvix), de-paras de `ref/` e pendências de cadastro (só aparecem quando existem). `--detalhe` mostra vendas por mês e por loja para conferir com o Microvix. |
 | `gold.py` | Relatórios de estoque da coleção atual: ranking mensal de produtos (top 20), cobertura, vendas por tamanho/linha, ameaças de ruptura e valor médio. |
 | `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio (`data/gold/relatorio_karamello/`). |
 | `pdf_relatorios.py` | PDF dos relatórios de ranking e de cobertura para imprimir e mandar por WhatsApp (LibreOffice headless), na pasta de cada relatório. Ver [PDF dos relatórios](#pdf-dos-relatórios). |
@@ -124,9 +124,9 @@ As planilhas novas têm o cabeçalho na linha 1 (sem título acima), para o Powe
   `C` (nota substitutiva) é ignorada. Reserva (`tipo_transacao` R) não mexe no saldo.
 - Categorias: venda, devolucao_cliente, troca_cliente, compra, transferencia_entrada/saida,
   transferencia_deposito, ajuste, devolucao_fornecedor, reserva, nota_substitutiva, neutro, outros.
-- **Vendas líquidas = vendas − devoluções (DS)**. Trocas (entrada com natureza TROCA NACIONAL) somam no saldo
-  mas **não** abatem das vendas, como nos relatórios atuais. A validação confere que as vendas líquidas do
-  livro-razão batem peça a peça com a `fato_vendas`.
+- **Vendas líquidas = vendas − devoluções (DS) − trocas** (entrada com natureza TROCA NACIONAL), como no
+  Microvix e na `fato_vendas`. A troca soma no saldo (a peça volta) e a peça nova sai como venda. A validação
+  confere que as vendas líquidas do livro-razão batem peça a peça com a `fato_vendas`.
 - Compras entram no saldo na `data_lancamento`; o resto usa `data_documento`. Nas compras, a
   `data_documento` é a emissão da NF do fornecedor; em metade das compras ela vem antes do lançamento, quase sempre de 1 a 8 semanas (até 147 dias).
 - O saldo é por CNPJ (depósitos somados), **sem** o depósito "2 - Devolvidos (com defeito)": o saldo do

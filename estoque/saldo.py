@@ -15,7 +15,7 @@ FLUXOS = {
     "saidas": "-sum(q) filter (where q < 0)",
     "vendas_brutas": "-sum(q) filter (where cat = 'venda')",
     "devolucoes_cliente": "sum(q) filter (where cat = 'devolucao_cliente')",
-    "vendas_liquidas": "-sum(q) filter (where cat in ('venda', 'devolucao_cliente'))",
+    "vendas_liquidas": "-sum(q) filter (where cat in ('venda', 'devolucao_cliente', 'troca_cliente'))",
     "trocas_cliente": "sum(q) filter (where cat = 'troca_cliente')",
     "compras": "sum(q) filter (where cat = 'compra')",
     "devolucoes_fornecedor": "-sum(q) filter (where cat = 'devolucao_fornecedor')",

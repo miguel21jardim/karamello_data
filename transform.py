@@ -80,10 +80,14 @@ if _sem_id:
                      + ", ".join(r[0] for r in _sem_id))
 
 # ---------- 3. Fato de vendas (grão: item do documento) ----------
-# Regra de venda (validada no check.py):
+# Regra de venda (validada no check.py e conferida com o relatório "Vendas por Lojas" do Microvix em 07/12/2026):
 #   vendas     = operacao S com tipo_transacao vazio, S ou V   (natureza "VENDA DE MERCADORIA")
 #   devoluções = operacao DS                                    (entram com sinal negativo)
+#   trocas     = operacao E com natureza TROCA ("[E] - TROCA NACIONAL"): a peça que volta entra com sinal
+#                negativo; a peça nova sai como venda S. Assim a troca não infla a venda, como no Microvix.
 #   excluídos  = transferências (T, D), ajuste de estoque (J), reserva (R), cancelados e excluídos
+# Valor: valor_total do Microvix (total da linha, com desconto). O campo valor_liquido de lá é o valor de UMA
+# peça: em linha com 2+ peças do mesmo produto ele subconta. A coluna continua se chamando valor_liquido aqui.
 # Os campos CHAR do Microvix chegam com espaço à direita ('S '), por isso o trim().
 con.sql("""
 create table fato_vendas as
@@ -91,7 +95,8 @@ with base as (
     select *,
            trim(operacao) as op,
            coalesce(trim(tipo_transacao), '') as tipo,
-           case when trim(operacao) = 'DS' then -1 else 1 end as sinal
+           trim(operacao) = 'E' and natureza_operacao ilike '%TROCA%' as eh_troca,
+           case when trim(operacao) in ('DS', 'E') then -1 else 1 end as sinal
     from mov
     where trim(cancelado) = 'N' and trim(excluido) = 'N' and trim(soma_relatorio) = 'S'
 )
@@ -103,13 +108,13 @@ select
     trim(hora_lancamento)                                  as hora,
     try_cast(cod_produto as bigint)                        as cod_produto,
     try_cast(cod_vendedor as integer)                      as cod_vendedor,
-    case when op = 'DS' then 'Devolução' else 'Venda' end  as tipo_movimento,
+    case op when 'DS' then 'Devolução' when 'E' then 'Troca' else 'Venda' end as tipo_movimento,
     sinal * try_cast(quantidade as double)                 as quantidade,
-    round(sinal * try_cast(valor_liquido as double), 2)    as valor_liquido,
+    round(sinal * try_cast(valor_total as double), 2)      as valor_liquido,
     try_cast(preco_unitario as double)                     as preco_unitario,
     try_cast(preco_tabela_epoca as double)                 as preco_tabela
 from base
-where (op = 'S' and tipo in ('', 'S', 'V')) or op = 'DS'
+where (op = 'S' and tipo in ('', 'S', 'V')) or op = 'DS' or eh_troca
 """)
 
 # ---------- 3b. Fato de entradas no estoque (grão: item do documento) ----------
@@ -233,6 +238,7 @@ if com_detalhe():
 select strftime(data, '%Y-%m') as mes,
        round(sum(valor_liquido) filter (where tipo_movimento = 'Venda'), 2)      as venda_bruta,
        round(-sum(valor_liquido) filter (where tipo_movimento = 'Devolução'), 2) as devolucoes,
+       round(-sum(valor_liquido) filter (where tipo_movimento = 'Troca'), 2)     as trocas,
        round(sum(valor_liquido), 2)                                              as venda_liquida,
        sum(quantidade)                                                           as pecas_liquidas,
        count(distinct documento_id) filter (where tipo_movimento = 'Venda')      as cupons

@@ -31,8 +31,8 @@ _DEF = {
                            "lojas é interna e não conta).",
     "vendas_brutas": "Peças vendidas (operação S de venda).",
     "devolucoes_cliente": "Peças devolvidas por clientes (operação DS).",
-    "vendas_liquidas": "Vendas brutas - devoluções de clientes. Trocas (entrada com natureza TROCA) não abatem, "
-                       "igual aos relatórios atuais.",
+    "vendas_liquidas": "Vendas brutas - devoluções de clientes - trocas (entrada com natureza TROCA), "
+                       "como no Microvix e na fato_vendas.",
     "trocas_cliente": "Peças que voltaram em troca (entrada com natureza TROCA NACIONAL). Somam no saldo.",
     "transferencias_entrada": "Peças recebidas de outras lojas.",
     "transferencias_saida": "Peças enviadas para outras lojas.",

@@ -55,7 +55,8 @@ N_SEM_NATUREZA_AFETA_SALDO = False
 TIPOS_VENDA = {"", "S", "V", "P", "A", "M"}
 
 # Trocas de cliente chegam como ENTRADA com esta natureza. Decisão do negócio: categoria própria
-# (troca_cliente), soma no saldo, mas NÃO abate das vendas líquidas (igual aos relatórios atuais).
+# (troca_cliente), soma no saldo e abate das vendas líquidas, como no Microvix e na fato_vendas (desde
+# 07/12/2026; antes a troca não abatia e a peça nova da troca inflava a venda).
 PADRAO_NATUREZA_TROCA = "TROCA"
 
 # Observação dos ajustes de balanço; o primeiro "Balanço do item" de cada loja é o saldo da implantação

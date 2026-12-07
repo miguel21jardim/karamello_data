@@ -5,14 +5,15 @@ ano anterior, com a variação. A comparação é pela data do calendário (1/12
 o Natal cai sempre no dia 25. O dia da semana dos dois anos aparece ao lado, para dar contexto.
 
 Regras:
-- Venda líquida = vendas − devoluções, como nos outros relatórios (fato_vendas já traz a devolução negativa).
+- Venda líquida = vendas − devoluções − trocas, como nos outros relatórios e no Microvix (fato_vendas já traz
+  devolução e troca negativas, valor = total da linha).
 - Rede inteira: todas as lojas, Matriz/e-commerce incluída.
 - Ano atual: data/curated/fato_vendas.parquet (Microvix).
 - Ano anterior: fato_vendas, se ela cobre o mês inteiro; se não cobre (o Microvix começou em 01/07/2026),
   a extração de vendas do sistema antigo (Alterdata), data/raw/import/extracao_vendas.xlsx: uma linha por
   item, colunas VEN_*. Regras da leitura:
     - data = VEN_DATA, peças = VEN_QUANTIDADE, valor = VEN_LIQUIDO (com o desconto do cupom rateado, como o
-      valor_liquido do Microvix);
+      valor da fato_vendas);
     - VEN_NATUREZA 41 = venda (soma), 21 = devolução/troca (subtrai: lá peças e valor vêm sempre positivos);
       outra natureza é ignorada com aviso;
     - fora a filial 05 (Atacado), que não existe no Microvix;
@@ -252,7 +253,7 @@ def gravar_excel(df, caminho: Path, ano, mes, data_ref, hora_ref, fonte_ant, par
 
     ws["A1"] = f"Vendas dia a dia: {rot_atual} x {rot_ant}"
     ws["A1"].font = F_TITULO
-    ws["A2"] = (f"Rede inteira, venda líquida (vendas − devoluções). Dados até {data_ref:%d/%m/%Y}"
+    ws["A2"] = (f"Rede inteira, venda líquida (vendas − devoluções − trocas). Dados até {data_ref:%d/%m/%Y}"
                 + (f", última venda às {hora_ref}" if hora_ref else "")
                 + f". Gerado em {dt.datetime.now():%d/%m/%Y %H:%M}.")
     ws["A2"].font = F_SUB

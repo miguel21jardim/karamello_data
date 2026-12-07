@@ -136,7 +136,7 @@ class TestSaldoDiario(unittest.TestCase):
         a = self.serie(A)
         self.assertEqual(a["vendas_brutas"].sum(), 3)
         self.assertEqual(a["devolucoes_cliente"].sum(), 1)
-        self.assertEqual(a["vendas_liquidas"].sum(), 2)          # troca não abate
+        self.assertEqual(a["vendas_liquidas"].sum(), 1)          # 3 vendas - 1 devolução - 1 troca
         self.assertEqual(a["trocas_cliente"].sum(), 1)
         self.assertEqual(a["implantacao"].sum(), 10)
         self.assertEqual(a["ajustes_entrada"].sum(), 0)

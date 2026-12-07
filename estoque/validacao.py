@@ -252,7 +252,8 @@ def ajustes_de_balanco(mov: pd.DataFrame, saldo: pd.DataFrame, lojas: dict) -> p
 # Vendas do livro-razão x fato_vendas
 # ---------------------------------------------------------------------------
 def conferir_vendas(mov: pd.DataFrame, fato_vendas: pd.DataFrame) -> pd.DataFrame:
-    v = mov[mov["categoria_movimento"].isin(["venda", "devolucao_cliente"])]
+    # mesma regra das vendas_liquidas: vendas − devoluções − trocas
+    v = mov[mov["categoria_movimento"].isin(["venda", "devolucao_cliente", "troca_cliente"])]
     a = (v.assign(mes=v["data_documento"].astype("datetime64[ns]").dt.strftime("%Y-%m"))
          .groupby(["cnpj", "mes"])["quantidade_com_sinal"].sum().mul(-1).rename("vendas_liquidas_razao"))
     fv = fato_vendas.assign(mes=pd.to_datetime(fato_vendas["data"]).dt.strftime("%Y-%m"))

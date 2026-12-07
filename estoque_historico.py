@@ -306,7 +306,7 @@ def imprimir_premissas():
     titulo("Premissas e pontos em aberto")
     fixas = [
         "Sinais: E +, S -, DE -, DS +; N e C sem efeito; reserva (tipo R) sem efeito (estoque/config.py).",
-        "Trocas (entrada com natureza TROCA NACIONAL) somam no saldo mas não abatem das vendas líquidas.",
+        "Trocas (entrada com natureza TROCA NACIONAL) somam no saldo e abatem das vendas líquidas (como no Microvix e na fato_vendas).",
         "Compras entram no saldo na data_lancamento (data_documento é a emissão da NF do fornecedor); "
         "o resto usa data_documento.",
         "Saldo por CNPJ (depósitos somados); --por-deposito grava a abertura por depósito.",

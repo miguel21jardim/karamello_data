@@ -6,6 +6,8 @@ import pandas as pd
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from log_etapa import detalhe
+
 from . import config as C
 
 F_CAB = Font(name="Arial", size=10, bold=True, color="FFFFFF")
@@ -67,7 +69,7 @@ def salvar_excel(caminho: Path, abas: list[tuple[str, pd.DataFrame]]) -> None:
             ws.freeze_panes = "A2"
             if len(df):
                 ws.auto_filter.ref = ws.dimensions
-    print(f"  {caminho.relative_to(C.RAIZ)}  ({', '.join(f'{n}: {len(d)}' for n, d in abas)})")
+    detalhe(f"  {caminho.relative_to(C.RAIZ)}  ({', '.join(f'{n}: {len(d)}' for n, d in abas)})")
 
 
 def salvar_parquet(caminho: Path, df: pd.DataFrame) -> None:

@@ -108,6 +108,13 @@ def relatorios_a_gerar(cfg: dict, so: list[str] | None = None) -> list[str]:
     return nomes
 
 
+def _rel(caminho: Path) -> str:
+    try:
+        return Path(caminho).resolve().relative_to(RAIZ).as_posix()
+    except ValueError:
+        return str(caminho)
+
+
 def nome_arquivo_pdf(nome_pdf: str, data: dt.date) -> str:
     return f"{nome_pdf}_{data:%Y-%m-%d}.pdf"
 
@@ -360,7 +367,7 @@ def gerar_relatorio(nome: str, cfg_rel: dict, pasta_saida: Path | None, soffice:
         pdf_tmp = converter_pdf(soffice, copia, tmp)
         destino = (pasta_saida or origem.parent) / nome_arquivo_pdf(cfg_rel["nome_pdf"], agora.date())
         publicar(pdf_tmp, destino)
-    print(f"  {destino}  ({linhas} linhas, {destino.stat().st_size / 1024:.0f} KB)")
+    print(f"gravado: {_rel(destino)} ({linhas} linhas, {destino.stat().st_size / 1024:.0f} KB)")
     return destino
 
 
@@ -386,10 +393,8 @@ def main(argv: list[str] | None = None) -> int:
     if pasta_saida and not pasta_saida.is_absolute():
         pasta_saida = RAIZ / pasta_saida
     falhas = []
-    print(f"Gerando PDF(s): {', '.join(nomes)}")
     try:
         soffice = localizar_soffice()
-        print(f"  LibreOffice: {soffice}")
     except ErroPDF as e:
         print(f"ERRO: {e}")
         return 1

@@ -2,12 +2,20 @@
 dim_loja para o Power BI.
 
 Reconstrói tudo a cada execução (o volume é pequeno). Rodar depois do extract.py:
-    python transform.py
+    python transform.py              # linhas gravadas e pendências de cadastro (só as que existem)
+    python transform.py --detalhe    # + vendas por mês e por loja, para conferir com o Microvix
 """
+import argparse
+
 import duckdb
 
 from caminhos import CURATED as OUT
 from caminhos import RAW, REF
+from log_etapa import ativar_detalhe, aviso, com_detalhe, titulo
+
+_ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+_ap.add_argument("--detalhe", action="store_true", help="mostra as tabelas de conferência")
+ativar_detalhe(_ap.parse_args().detalhe)
 
 OUT.mkdir(parents=True, exist_ok=True)
 R = RAW.as_posix()      # caminhos no SQL do DuckDB sempre com "/"
@@ -210,14 +218,18 @@ select
 from est
 """)
 
+linhas = {}
 for tabela in ["fato_vendas", "fato_entradas", "fato_estoque", "dim_produto", "dim_loja"]:
     con.sql(f"copy {tabela} to '{(OUT / tabela).as_posix()}.parquet' (format parquet)")
-    n = con.sql(f"select count(*) from {tabela}").fetchall()[0][0]
-    print(f"{tabela}: {n} linhas -> {OUT / tabela}.parquet")
+    linhas[tabela] = con.sql(f"select count(*) from {tabela}").fetchall()[0][0]
+print("curated: " + " · ".join(f"{t} {n:,}" for t, n in linhas.items()))
+ini_vendas, fim_vendas = con.sql("select min(data), max(data) from fato_vendas").fetchall()[0]
+print(f"vendas de {ini_vendas:%d/%m/%Y} a {fim_vendas:%d/%m/%Y}")
 
-# ---------- 5. Validação: comparar com o relatório de vendas do Microvix ----------
-print("\n== Vendas por mês (compare com o Microvix) ==")
-con.sql("""
+# ---------- 5. Conferência com o relatório de vendas do Microvix (só com --detalhe) ----------
+if com_detalhe():
+    titulo("Vendas por mês (compare com o Microvix)")
+    con.sql("""
 select strftime(data, '%Y-%m') as mes,
        round(sum(valor_liquido) filter (where tipo_movimento = 'Venda'), 2)      as venda_bruta,
        round(-sum(valor_liquido) filter (where tipo_movimento = 'Devolução'), 2) as devolucoes,
@@ -227,15 +239,15 @@ select strftime(data, '%Y-%m') as mes,
 from fato_vendas group by all order by mes
 """).show()
 
-print("\n== Vendas líquidas por loja e mês ==")
-con.sql("""
+    titulo("Vendas líquidas por loja e mês")
+    con.sql("""
 pivot (select l.loja, strftime(f.data, '%Y-%m') as mes, f.valor_liquido
        from fato_vendas f left join dim_loja l using (cnpj))
 on mes using round(sum(valor_liquido), 2) group by loja order by loja
 """).show()
 
-print("\n== Pendências de cadastro ==")
-con.sql("""
+# ---------- 6. Pendências de cadastro: no log só as que existem ----------
+pendencias = con.sql("""
 select 'venda sem produto no cadastro' as pendencia, count(*) as linhas
 from fato_vendas f anti join dim_produto p using (cod_produto)
 union all
@@ -253,4 +265,12 @@ select 'correção de coleção já igual ao Microvix (pode sair do csv)', count
 from dim_produto where fonte_colecao = 'Corrigido' and colecao = colecao_microvix
 union all
 select 'estoque negativo (produto x loja)', count(*) from fato_estoque where estoque < 0
-""").show()
+""").fetchall()
+titulo("Pendências de cadastro")
+for pendencia, n in pendencias:
+    if com_detalhe():
+        print(f"  {pendencia}: {n}")
+    elif n and not pendencia.startswith("estoque negativo"):
+        aviso(f"{pendencia}: {n}")
+negativos = dict(pendencias)["estoque negativo (produto x loja)"]
+print(f"estoque negativo no Microvix: {negativos:,} produto x loja")

@@ -4,13 +4,14 @@ dim_loja para o Power BI.
 Reconstrói tudo a cada execução (o volume é pequeno). Rodar depois do extract.py:
     python transform.py
 """
-from pathlib import Path
-
 import duckdb
 
-RAW = Path("data/raw")
-OUT = Path("data/curated")
+from caminhos import CURATED as OUT
+from caminhos import RAW, REF
+
 OUT.mkdir(parents=True, exist_ok=True)
+R = RAW.as_posix()      # caminhos no SQL do DuckDB sempre com "/"
+REFS = REF.as_posix()
 
 con = duckdb.connect()
 
@@ -21,7 +22,7 @@ select * exclude (rn) from (
     select *, row_number() over (
         partition by _cnpj_consulta, transacao
         order by try_cast("timestamp" as bigint) desc, _extraido_em desc) as rn
-    from read_parquet('{RAW}/LinxMovimento/**/*.parquet', union_by_name = true)
+    from read_parquet('{R}/LinxMovimento/**/*.parquet', union_by_name = true)
 ) where rn = 1
 """)
 
@@ -31,7 +32,7 @@ select * exclude (rn) from (
     select *, row_number() over (
         partition by cod_produto
         order by try_cast("timestamp" as bigint) desc, _extraido_em desc) as rn
-    from read_parquet('{RAW}/LinxProdutos/**/*.parquet', union_by_name = true)
+    from read_parquet('{R}/LinxProdutos/**/*.parquet', union_by_name = true)
 ) where rn = 1
 """)
 
@@ -41,21 +42,21 @@ select * exclude (rn) from (
     select *, row_number() over (
         partition by _cnpj_consulta, cod_produto
         order by try_cast("timestamp" as bigint) desc, _extraido_em desc) as rn
-    from read_parquet('{RAW}/LinxProdutosDetalhes/**/*.parquet', union_by_name = true)
+    from read_parquet('{R}/LinxProdutosDetalhes/**/*.parquet', union_by_name = true)
 ) where rn = 1
 """)
 
 # ---------- 2. De-paras ----------
-con.sql("create view ref_lojas as select * from read_csv('ref/lojas.csv', all_varchar = true)")
-con.sql("create view ref_tamanhos as select * from read_csv('ref/tamanhos.csv', all_varchar = true)")
-con.sql("create view ref_categorias as select * from read_csv('ref/categorias.csv', all_varchar = true)")
-con.sql("create view ref_precos as select * from read_csv('ref/precos_originais.csv', all_varchar = true)")
+con.sql(f"create view ref_lojas as select * from read_csv('{REFS}/lojas.csv', all_varchar = true)")
+con.sql(f"create view ref_tamanhos as select * from read_csv('{REFS}/tamanhos.csv', all_varchar = true)")
+con.sql(f"create view ref_categorias as select * from read_csv('{REFS}/categorias.csv', all_varchar = true)")
+con.sql(f"create view ref_precos as select * from read_csv('{REFS}/precos_originais.csv', all_varchar = true)")
 _dup = con.sql("select referencia from ref_precos group by all having count(*) > 1").fetchall()
 if _dup:   # referência repetida duplicaria os SKUs na dim_produto
     raise SystemExit(f"ref/precos_originais.csv: referência repetida: {', '.join(r[0] for r in _dup)}")
 # coleção corrigida à mão por referência, enquanto o cadastro do Microvix não é acertado
 con.sql("create view ref_colecoes as select trim(referencia) as referencia, trim(colecao) as colecao "
-        "from read_csv('ref/colecoes_corrigidas.csv', all_varchar = true)")
+        f"from read_csv('{REFS}/colecoes_corrigidas.csv', all_varchar = true)")
 _dup = con.sql("select referencia from ref_colecoes group by all having count(*) > 1").fetchall()
 if _dup:
     raise SystemExit(f"ref/colecoes_corrigidas.csv: referência repetida: {', '.join(r[0] for r in _dup)}")
@@ -210,7 +211,7 @@ from est
 """)
 
 for tabela in ["fato_vendas", "fato_entradas", "fato_estoque", "dim_produto", "dim_loja"]:
-    con.sql(f"copy {tabela} to '{OUT / tabela}.parquet' (format parquet)")
+    con.sql(f"copy {tabela} to '{(OUT / tabela).as_posix()}.parquet' (format parquet)")
     n = con.sql(f"select count(*) from {tabela}").fetchall()[0][0]
     print(f"{tabela}: {n} linhas -> {OUT / tabela}.parquet")
 

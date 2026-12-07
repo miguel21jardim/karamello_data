@@ -3,12 +3,13 @@
 # (chave "soffice"); sem ela, o script procura no PATH e em C:\Program Files\LibreOffice.
 
 ativo: true                       # chave geral; false = a etapa não faz nada
-pasta_saida: data/gold/pdf
+# O PDF sai na pasta do relatório, ao lado do XLSX (data/gold/<relatório>/). Para mandar todos para
+# outra pasta: pasta_saida: data/gold/outra_pasta
 
 relatorios:
   ranking:
     ativo: true
-    arquivo: 01_ranking_produtos.xlsx  # dentro de data/gold
+    arquivo: ranking_produtos/01_ranking_produtos.xlsx  # dentro de data/gold
     abas: [Ranking]
     titulo: "Karamello · Ranking de Produtos do Mês"   # mês e período saem na nota (linha 1)
     nome_pdf: ranking_produtos     # vira ranking_produtos_AAAA-MM-DD.pdf
@@ -26,7 +27,7 @@ relatorios:
 
   cobertura:
     ativo: true
-    arquivo: 02_cobertura.xlsx     # dentro de data/gold
+    arquivo: cobertura/02_cobertura.xlsx     # dentro de data/gold
     abas: [Cobertura]
     titulo: "Karamello · Cobertura de Estoque"
     nome_pdf: cobertura_estoque    # vira cobertura_estoque_AAAA-MM-DD.pdf

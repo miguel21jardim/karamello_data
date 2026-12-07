@@ -106,16 +106,17 @@ class TestConfig(TmpTestCase):
         self.assertFalse(cfg["ativo"])
         self.assertEqual(P.relatorios_a_gerar(cfg), [])
 
-    def test_padrao_do_repositorio_e_desligado(self):
+    def test_config_do_repositorio(self):
         cfg = P.carregar_config(P.CONFIG_PDF)
-        self.assertFalse(cfg["ativo"])
+        self.assertTrue(cfg["ativo"])
+        self.assertIsNone(cfg["pasta_saida"])      # PDF ao lado do XLSX, na pasta do relatório
         self.assertIn("cobertura", cfg["relatorios"])
         self.assertIn("ranking", cfg["relatorios"])
 
     def test_ranking_no_repositorio(self):
         r = P.carregar_config(P.CONFIG_PDF)["relatorios"]["ranking"]
         self.assertTrue(r["ativo"])
-        self.assertEqual(r["arquivo"], "01_ranking_produtos.xlsx")
+        self.assertEqual(r["arquivo"], "ranking_produtos/01_ranking_produtos.xlsx")
         self.assertEqual(r["abas"], ["Ranking"])
         self.assertEqual(r["nome_pdf"], "ranking_produtos")
         self.assertEqual(r["filtros"], [])
@@ -138,7 +139,7 @@ class TestConfig(TmpTestCase):
         arq.write_text("ativo: true\nrelatorios:\n  cobertura: {arquivo: x.xlsx}\n", encoding="utf-8")
         cfg = P.carregar_config(arq)
         r = cfg["relatorios"]["cobertura"]
-        self.assertEqual(cfg["pasta_saida"], "data/gold/pdf")
+        self.assertIsNone(cfg["pasta_saida"])
         self.assertEqual(r["nome_pdf"], "cobertura")
         self.assertEqual(r["fonte_pt"], 10)
         self.assertEqual(r["bordas"], {"ativo": True, "estilo": "thin", "cor": "BFBFBF"})
@@ -340,7 +341,8 @@ class TestGeracaoMock(TmpTestCase):
         self.assertEqual(sha(origem), h)
 
     def test_converte_ranking_de_verdade(self):
-        xlsx_ranking(self.tmp / "01_ranking_produtos.xlsx")
+        (self.tmp / "ranking_produtos").mkdir()
+        xlsx_ranking(self.tmp / "ranking_produtos" / "01_ranking_produtos.xlsx")
         cfg = P.carregar_config(P.CONFIG_PDF)["relatorios"]["ranking"]
         pdf = P.gerar_relatorio("ranking", cfg, self.tmp / "pdf", None, AGORA, self.tmp)
         self.assertEqual(pdf.name, "ranking_produtos_2026-11-16.pdf")

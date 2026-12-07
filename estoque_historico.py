@@ -10,8 +10,10 @@ Rodar depois do transform.py (usa curated/fato_estoque, fato_vendas e dim_produt
 Etapas:
     1. data/curated/fato_movimento_estoque.parquet   livro-razão (uma linha por item movimentado)
     2. data/curated/fato_saldo_diario.parquet        saldo diário por dia x CNPJ x SKU
-    3. data/gold/validacao_saldo_estoque.xlsx        saldo reconstruído x Microvix, negativos, transferências
-    4. data/gold/ciclo_vida_*.xlsx e evolucao_estoque_semanal*.xlsx (+ data/gold/parquet/*.parquet)
+    3. data/gold/validacao_estoque/validacao_saldo_estoque.xlsx   saldo reconstruído x Microvix, negativos,
+                                                                  transferências
+    4. data/gold/ciclo_vida/ciclo_vida_*.xlsx e data/gold/evolucao_estoque/evolucao_estoque_semanal*.xlsx
+       (cada pasta com parquet/*.parquet para o Power BI)
 
 Regras e limiares: estoque/config.py. Premissas: README.md (seção "Histórico de estoque").
 Código de saída: 0 ok; 1 erro; 3 acurácia abaixo do mínimo (parou antes do ciclo de vida).
@@ -191,7 +193,7 @@ def main() -> int:
         return df
 
     comp_l = com_loja(comp)
-    salvar_excel(C.GOLD / "validacao_saldo_estoque.xlsx", [
+    salvar_excel(C.GOLD_VALIDACAO / "validacao_saldo_estoque.xlsx", [
         ("Resumo", resumo),
         ("Por loja", por_loja),
         ("Hipóteses", hip),
@@ -205,11 +207,11 @@ def main() -> int:
         ("Vendas x relatórios", com_loja(vendas)),
         ("Regras e contagens", regras),
     ])
-    salvar_parquet(C.GOLD_PARQUET / "validacao_saldo_estoque.parquet", comp_l)
+    salvar_parquet(C.GOLD_VALIDACAO / "parquet" / "validacao_saldo_estoque.parquet", comp_l)
 
     if pd.isna(acuracia) or acuracia < C.ACURACIA_MINIMA:
         print(f"\nPAROU: só {acuracia:.2%} dos SKU x loja com saldo batem (mínimo {C.ACURACIA_MINIMA:.0%}). "
-              "Veja data/gold/validacao_saldo_estoque.xlsx. Para seguir mesmo assim: --forcar")
+              "Veja data/gold/validacao_estoque/validacao_saldo_estoque.xlsx. Para seguir mesmo assim: --forcar")
         if not args.forcar:
             imprimir_premissas()
             return 3
@@ -284,9 +286,10 @@ def main() -> int:
         abas = [(nome, df)]
         if nome == "ciclo_vida_produto":
             abas += [("Dicionário", dic), ("Sobre", sobre)]
-        salvar_excel(C.GOLD / f"{nome}.xlsx", abas)
-        salvar_parquet(C.GOLD_PARQUET / f"{nome}.parquet", df)
-    salvar_excel(C.GOLD / "dicionario_ciclo_vida.xlsx", [("Dicionário", dic), ("Sobre", sobre)])
+        pasta = C.GOLD_EVOLUCAO if nome.startswith("evolucao_") else C.GOLD_CICLO_VIDA
+        salvar_excel(pasta / f"{nome}.xlsx", abas)
+        salvar_parquet(pasta / "parquet" / f"{nome}.parquet", df)
+    salvar_excel(C.GOLD_CICLO_VIDA / "dicionario_ciclo_vida.xlsx", [("Dicionário", dic), ("Sobre", sobre)])
 
     imprimir_premissas()
     return 0

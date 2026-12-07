@@ -12,7 +12,10 @@ RAIZ = Path(__file__).resolve().parent.parent
 RAW = RAIZ / "data" / "raw"
 CURATED = RAIZ / "data" / "curated"
 GOLD = RAIZ / "data" / "gold"
-GOLD_PARQUET = GOLD / "parquet"          # cópias em Parquet para o Power BI
+# Uma pasta por relatório em data/gold; cada uma com uma subpasta parquet/ (cópias para o Power BI)
+GOLD_VALIDACAO = GOLD / "validacao_estoque"      # validacao_saldo_estoque.xlsx
+GOLD_CICLO_VIDA = GOLD / "ciclo_vida"            # ciclo_vida_*.xlsx e dicionario_ciclo_vida.xlsx
+GOLD_EVOLUCAO = GOLD / "evolucao_estoque"        # evolucao_estoque_semanal*.xlsx
 REF = RAIZ / "ref"
 
 # Tabelas opcionais da raw. Se não existirem, o script avisa e segue com o comportamento padrão.

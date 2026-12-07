@@ -15,10 +15,11 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+from caminhos import CONFIG, RAIZ
 from client import MicrovixClient
 
-CFG = yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8"))
-DATA = Path(CFG.get("pasta_dados", "data"))
+CFG = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+DATA = RAIZ / CFG.get("pasta_dados", "data")
 STATE_FILE = DATA / "state.json"
 LIMITE_PRODUTOS = 5000
 LIMITE_ESTOQUE = 10000

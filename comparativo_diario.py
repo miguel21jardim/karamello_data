@@ -34,7 +34,7 @@ Uso:
     python comparativo_diario.py --ate 2026-12-04     # outro dia de corte (hoje = dia parcial)
     python comparativo_diario.py --sem-pdf
     python comparativo_diario.py --legado outro_arquivo.xlsx   # outra extração do Alterdata (mesmas colunas)
-Saída: saidas/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx e .pdf (mês comparado _ último dia com dados)
+Saída: data/gold/comparativo_diario/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx e .pdf (mês comparado _ último dia com dados)
 """
 import argparse
 import calendar
@@ -49,10 +49,11 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-RAIZ = Path(__file__).resolve().parent
-CUR = RAIZ / "data" / "curated"
-ALTERDATA = RAIZ / "data" / "raw" / "import" / "extracao_vendas.xlsx"   # vendas do sistema antigo
-SAIDA = RAIZ / "saidas"
+from caminhos import CURATED as CUR
+from caminhos import GOLD, RAIZ, RAW
+
+ALTERDATA = RAW / "import" / "extracao_vendas.xlsx"   # vendas do sistema antigo
+SAIDA = GOLD / "comparativo_diario"
 
 MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro",
          "outubro", "novembro", "dezembro"]

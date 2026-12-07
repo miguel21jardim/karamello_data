@@ -1,0 +1,25 @@
+# Retenção das saídas com data no nome (limpar_saidas.py / etapa "limpeza" do run_pipeline.py).
+# Vale para os arquivos <nome>_AAAA-MM-DD.xlsx/.pdf em data/gold/<relatório>/ (não entra em subpastas como
+# parquet/). Relatórios de nome fixo (01_ranking_produtos.xlsx, ciclo_vida_produto.xlsx...) nunca são apagados.
+#
+# Regras, por pasta de relatório e por tipo de arquivo (nome sem a data + extensão):
+#   - o arquivo mais recente de cada tipo sempre fica (se o pipeline parar, o último relatório não some);
+#   - ficam também os arquivos dos últimos "manter_dias" dias;
+#   - manter_fechamento_mes: fica o último arquivo de cada mês já encerrado (o mês fechado completo);
+#   - um tipo que não aparece há mais de "tipo_obsoleto_dias" dias em relação à última rodada da pasta
+#     (ex.: arquivo de um nome antigo) é apagado por inteiro, inclusive o mais recente.
+
+padrao:
+  manter_dias: 3
+  manter_fechamento_mes: false
+  tipo_obsoleto_dias: 30
+
+relatorios:
+  comparativo_diario:
+    manter_fechamento_mes: true    # o arquivo do último dia de cada mês = mês fechado
+  transferencias:
+    manter_dias: 7                 # propostas da semana, para conferir o que foi separado
+
+logs:                              # logs/ do run_pipeline.py
+  principal_dias: 30               # logs/pipeline_*.log
+  detalhe_dias: 7                  # logs/detalhe/pipeline_*_detalhe.log

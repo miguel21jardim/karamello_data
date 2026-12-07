@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from comparativo_diario import ler_legado, ler_pasta_legado, montar_tabela  # noqa: E402
+from comparativo_diario import ler_alterdata, montar_tabela, vendas_alterdata  # noqa: E402
 
 D = dt.date
 
@@ -61,60 +61,73 @@ class TestMontarTabela(unittest.TestCase):
         self.assertIsNone(df.iloc[-1]["data_ant"])
 
 
-class TestLerLegado(unittest.TestCase):
-    def test_csv_brasileiro_somado_por_dia(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            arq = Path(tmp) / "v.csv"
-            arq.write_text("Data;Loja;Peças;Valor\n01/12/2025;A;3;1.234,50\n01/12/2025;B;2;100,00\n"
-                           "02/12/2025;A;1;10,00\n", encoding="utf-8")
-            df = ler_legado(arq).set_index("data")
-        self.assertEqual(df.loc[D(2025, 12, 1), "pecas"], 5)
-        self.assertAlmostEqual(df.loc[D(2025, 12, 1), "valor"], 1334.5)
+COLS = ["VEN_CODIGO", "VEN_PRODUTO", "VEN_VALOR", "VEN_QUANTIDADE", "VEN_NATUREZA", "VEN_PRECO_TABELA",
+        "VEN_FILIAL", "VEN_LIQUIDO", "VEN_DATA"]
+
+
+def extracao(pasta: Path, linhas, nome="extracao_vendas.xlsx") -> Path:
+    """Grava um xlsx no layout do Alterdata. linhas: (data, filial, natureza, qtd, liquido, preco_tabela)."""
+    arq = pasta / nome
+    pd.DataFrame([{"VEN_CODIGO": "000001", "VEN_PRODUTO": "0100", "VEN_VALOR": liq, "VEN_QUANTIDADE": q,
+                   "VEN_NATUREZA": nat, "VEN_PRECO_TABELA": tab, "VEN_FILIAL": fil, "VEN_LIQUIDO": liq,
+                   "VEN_DATA": dt.datetime.combine(d, dt.time())}
+                  for d, fil, nat, q, liq, tab in linhas], columns=COLS).to_excel(arq, index=False)
+    return arq
+
+
+class TestAlterdata(unittest.TestCase):
+    LINHAS = [
+        (D(2025, 12, 1), "15", "41", 2, 300.0, 199.9),       # venda
+        (D(2025, 12, 1), "06", "41", 1, 100.0, 99.9),        # venda
+        (D(2025, 12, 1), "15", "21", 1, 120.0, 129.9),       # devolução: subtrai
+        (D(2025, 12, 1), "05", "41", 4, 400.0, 99.9),        # Atacado: fora
+        (D(2025, 12, 2), "22", "41", 1, 58000.0, 259.9),     # acerto: fora
+        (D(2025, 12, 2), "23", "41", 1, 80.0, 89.9),
+        (D(2025, 12, 3), "10", "99", 1, 50.0, 49.9),         # natureza desconhecida: fora com aviso
+        (D(2025, 11, 30), "15", "41", 9, 900.0, 99.9),       # fora do mês
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pasta = Path(self.tmp.name)
+        self.arq = extracao(self.pasta, self.LINHAS)
+        self.dia, self.avisos, self.descarte = vendas_alterdata(ler_alterdata(self.arq), D(2025, 12, 1),
+                                                                D(2025, 12, 31))
+        self.dia = self.dia.set_index("data")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_venda_menos_devolucao_sem_atacado(self):
+        self.assertEqual(self.dia.loc[D(2025, 12, 1), "pecas"], 2)
+        self.assertAlmostEqual(self.dia.loc[D(2025, 12, 1), "valor"], 280.0)
+        self.assertEqual(self.descarte["filiais"], {"Atacado": (1, 400.0)})
+
+    def test_acerto_descartado_com_aviso(self):
+        self.assertAlmostEqual(self.dia.loc[D(2025, 12, 2), "valor"], 80.0)
+        self.assertEqual(self.descarte["acertos"], (1, 58000.0))
+        self.assertTrue(any("acerto" in a and "02/12/2025" in a for a in self.avisos))
+
+    def test_natureza_desconhecida_e_fora_do_mes(self):
+        self.assertNotIn(D(2025, 12, 3), self.dia.index)
+        self.assertNotIn(D(2025, 11, 30), self.dia.index)
+        self.assertTrue(any("natureza desconhecida" in a for a in self.avisos))
 
     def test_coluna_faltando(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            arq = Path(tmp) / "v.csv"
-            arq.write_text("data;valor\n01/12/2025;10,00\n", encoding="utf-8")
-            with self.assertRaises(ValueError):
-                ler_legado(arq)
+        arq = self.pasta / "outro.xlsx"
+        pd.DataFrame({"VEN_DATA": [dt.datetime(2025, 12, 1)], "VEN_LIQUIDO": [1.0]}).to_excel(arq, index=False)
+        with self.assertRaises(ValueError):
+            ler_alterdata(arq)
 
-    def test_excel_com_titulo_acima_e_linha_de_total(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            arq = Path(tmp) / "v.xlsx"
-            pd.DataFrame([["Relatório de vendas", None, None], [None, None, None],
-                          ["Data Emissão", "Qtde Vendida", "Valor Líquido"],
-                          [dt.datetime(2025, 12, 1), 3, 300.0], [dt.datetime(2025, 12, 2), 1, 50.5],
-                          ["Total", 4, 350.5]]).to_excel(arq, header=False, index=False)
-            df = ler_legado(arq)
-        self.assertEqual(len(df), 2)
-        self.assertAlmostEqual(df["valor"].sum(), 350.5)
-
-    def test_csv_windows_1252(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            arq = Path(tmp) / "v.csv"
-            arq.write_bytes("Data;Peças;Valor\n01/12/2025;2;20,00\n".encode("cp1252"))
-            self.assertEqual(ler_legado(arq)["pecas"].sum(), 2)
-
-
-class TestPastaImport(unittest.TestCase):
-    def test_soma_arquivos_filtra_mes_e_pula_outros(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            pasta = Path(tmp)
-            (pasta / "bangu.csv").write_text("data;qtd;total\n01/12/2025;2;20,00\n01/11/2025;9;90,00\n")
-            (pasta / "sub").mkdir()
-            (pasta / "sub" / "ilha.csv").write_text("data;qtd;total\n01/12/2025;3;30,00\n")
-            (pasta / "clientes.csv").write_text("nome;cpf\nFulana;123\n")
-            df, avisos, usados = ler_pasta_legado(pasta, D(2025, 12, 1), D(2025, 12, 31))
-        self.assertEqual(len(usados), 2)
-        self.assertEqual(df["pecas"].tolist(), [5])
-        self.assertAlmostEqual(df["valor"].sum(), 50.0)
-        self.assertTrue(any("clientes.csv" in a for a in avisos))
-        self.assertTrue(any("mais de um arquivo" in a for a in avisos))
-
-    def test_pasta_inexistente(self):
-        df, avisos, usados = ler_pasta_legado(Path("/nao/existe"), D(2025, 12, 1), D(2025, 12, 31))
-        self.assertIsNone(df)
-        self.assertEqual(usados, [])
+    def test_cache_parquet(self):
+        cache = self.pasta / "cache.parquet"
+        primeira = ler_alterdata(self.arq, cache)
+        self.assertTrue(cache.exists())
+        self.arq.unlink()
+        extracao(self.pasta, self.LINHAS[:1])           # xlsx mais novo que o cache: relê
+        nova = ler_alterdata(self.arq, cache)
+        self.assertEqual((len(primeira), len(nova)), (len(self.LINHAS), 1))
+        self.assertEqual(len(ler_alterdata(self.arq, cache)), 1)   # agora vem do cache
 
 
 if __name__ == "__main__":

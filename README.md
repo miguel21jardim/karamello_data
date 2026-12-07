@@ -50,7 +50,7 @@ Arquivos de **nome fixo** são sobrescritos a cada execução (o Power BI lê se
 
 | Script | O que faz |
 |---|---|
-| `run_pipeline.py` | Orquestra a rotina completa (extract → transform → relatórios → pdf → limpeza) com dependências entre etapas, status por etapa, log enxuto + log de detalhe, trava e código de saída. `run_pipeline.bat` é o ponto de entrada do Agendador e `agendar_tarefa.ps1` registra a tarefa. Ver [Rotina de atualização](#rotina-de-atualização-run_pipeline). |
+| `run_pipeline.py` | Orquestra a rotina completa (extract → transform → relatórios → pdf → limpeza) com dependências entre etapas, status por etapa, log enxuto + log de detalhe, trava e código de saída. `run_pipeline.bat` (Windows) e `run_pipeline.sh` (Linux) são os pontos de entrada; `agendar_tarefa.ps1` registra a tarefa no Agendador do Windows e `agendar_tarefa.sh` no crontab do Linux. Ver [Rotina de atualização](#rotina-de-atualização-run_pipeline). |
 | `caminhos.py` / `log_etapa.py` | Caminhos do projeto (camadas e pastas dos relatórios) e convenção de saída das etapas (`AVISO:`, `ALERTA:`, `ERRO:`, `--detalhe`). |
 | `limpar_saidas.py` | Apaga as saídas com data antigas em `data/gold/<relatório>/` e os logs antigos, pelas regras de `retencao.yaml`. Roda no fim do pipeline. |
 | `migrar_saidas.py` | Migração única do layout antigo (`saidas/`, `data/gold/pdf`, `data/gold/parquet`) para uma pasta por relatório. |
@@ -249,6 +249,8 @@ run_pipeline.bat --detalhe             # etapas com as tabelas de diagnóstico
 run_pipeline.bat --dry-run             # mostra o que rodaria e confere os pré-requisitos, sem rodar
 ```
 
+No Linux, use `./run_pipeline.sh` com os mesmos argumentos (ex.: `./run_pipeline.sh --so comparativo pdf`).
+
 | Etapa | Script | Depende de |
 |---|---|---|
 | `extract` (crítica) | `extract.py tudo` | — |
@@ -349,6 +351,21 @@ Cria a tarefa "Karamello Pipeline", que roda `run_pipeline.bat` com o seu usuár
 Se o PC estiver desligado no horário, ela roda assim que possível. Para conferir, use
 `Get-ScheduledTaskInfo -TaskName 'Karamello Pipeline'` (`LastTaskResult`: 0 = sucesso, 3 = com alertas,
 1 = alguma etapa falhou, 2 = já estava rodando) e o log mais recente em `logs/`.
+
+### Agendamento no Linux (cron)
+
+```bash
+./agendar_tarefa.sh                    # todo dia às 06:00
+./agendar_tarefa.sh --horario 05:30
+./agendar_tarefa.sh --mostrar          # mostra a linha agendada
+./agendar_tarefa.sh --remover
+```
+
+Põe no crontab do seu usuário (sem sudo) uma linha marcada com `# karamello-pipeline` que roda
+`run_pipeline.sh`; rodar de novo troca o horário sem duplicar, e as outras linhas do crontab ficam como estão.
+A saída do console da última rodada fica em `logs/cron_ultima_rodada.log`, e os logs normais em `logs/`.
+Diferente do Windows, o cron **não** roda depois se o PC estava desligado no horário: nesse caso, rode
+`./run_pipeline.sh` à mão. Se duas rodadas se encontrarem, a trava do pipeline faz a segunda sair com código 2.
 
 ## Dados e segredos
 

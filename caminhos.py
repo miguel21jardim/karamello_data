@@ -31,7 +31,7 @@ RELATORIOS = {
     "ciclo_vida": "estoque_historico.py: ciclo_vida_*.xlsx e dicionario_ciclo_vida.xlsx (+ parquet/)",
     "evolucao_estoque": "estoque_historico.py: evolucao_estoque_semanal*.xlsx (+ parquet/)",
     "transferencias": "proposta_transferencia.py: proposta_transferencia_*.xlsx e PDFs",
-    "comparativo_diario": "comparativo_diario.py: comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx/.pdf",
+    "comparativo_diario": "comparativo_diario.py: comparativo_diario[_lojas]_AAAA-MM_AAAA-MM-DD.xlsx/.pdf",
 }
 
 

@@ -22,6 +22,11 @@ Regras:
   O xlsx leva ~30 s para abrir, então a primeira leitura grava uma cópia em
   data/curated/alterdata_<nome do arquivo>.parquet, refeita só quando o xlsx for mais novo.
   Sem o arquivo, o relatório sai com o ano anterior em branco.
+- Por loja: um segundo arquivo, comparativo_diario_lojas_*, com uma aba (uma página do PDF) por loja do
+  dim_loja, mesmas regras. A Matriz inclui o e-commerce. No Microvix a loja vem do cnpj da venda; no
+  Alterdata, da filial, ligada à loja pelo CNPJ do cadastro de filiais (data/raw/import/extracao_filial.xlsx,
+  FIL_CODIGO -> FIL_CGC = cnpj do dim_loja; a filial 23 E-commerce tem o CNPJ da Matriz). Venda de filial
+  ou cnpj sem loja entra só na rede, com aviso. Sem o cadastro de filiais, as lojas saem sem o ano anterior.
 - Dados até o dia anterior (dia fechado): o pipeline roda de manhã, então o dia de hoje fica de fora.
   O mês comparado é o desse último dia (em 1º de janeiro sai o dezembro fechado). Se a fato_vendas parar
   antes de ontem (extração atrasada), o relatório vai até onde ela tem dados e avisa.
@@ -35,7 +40,10 @@ Uso:
     python comparativo_diario.py --ate 2026-12-04     # outro dia de corte (hoje = dia parcial)
     python comparativo_diario.py --sem-pdf
     python comparativo_diario.py --legado outro_arquivo.xlsx   # outra extração do Alterdata (mesmas colunas)
-Saída: data/gold/comparativo_diario/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx e .pdf (mês comparado _ último dia com dados)
+    python comparativo_diario.py --filiais outro_cadastro.xlsx # outro cadastro de filiais do Alterdata
+Saída (mês comparado _ último dia com dados), em data/gold/comparativo_diario/:
+    comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx e .pdf          rede inteira, uma página
+    comparativo_diario_lojas_AAAA-MM_AAAA-MM-DD.xlsx e .pdf    uma página por loja
 """
 import argparse
 import calendar
@@ -54,6 +62,7 @@ from caminhos import CURATED as CUR
 from caminhos import GOLD, RAW, relativo
 
 ALTERDATA = RAW / "import" / "extracao_vendas.xlsx"   # vendas do sistema antigo
+FILIAIS = RAW / "import" / "extracao_filial.xlsx"     # cadastro de filiais do sistema antigo (de-para p/ loja)
 SAIDA = GOLD / "comparativo_diario"
 
 MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro",
@@ -68,14 +77,40 @@ LIMITE_ACERTO = 3                           # valor por peça acima de 3x o pre�
 
 
 # ---------- leitura ----------
-def vendas_microvix(con, ini: dt.date, fim: dt.date) -> pd.DataFrame:
-    """Valor e peças líquidos por dia, entre ini e fim (inclusive)."""
-    df = con.execute("""
-        select data, sum(quantidade) as pecas, sum(valor_liquido) as valor
-        from fato_vendas where data between ? and ? group by data order by data
+def vendas_microvix(con, ini: dt.date, fim: dt.date, por_loja: bool = False) -> pd.DataFrame:
+    """Valor e peças líquidos por dia (e por cnpj, com por_loja), entre ini e fim (inclusive)."""
+    chave = "data, cnpj" if por_loja else "data"
+    df = con.execute(f"""
+        select {chave}, sum(quantidade) as pecas, sum(valor_liquido) as valor
+        from fato_vendas where data between ? and ? group by {chave} order by {chave}
     """, [ini, fim]).df()
     df["data"] = pd.to_datetime(df["data"]).dt.date
     return df
+
+
+def ler_filiais(arquivo: Path) -> dict[str, str]:
+    """Cadastro de filiais do Alterdata: {código da filial "06": cnpj só com dígitos}."""
+    bruto = pd.read_excel(arquivo, dtype=str)
+    faltando = [c for c in ("FIL_CODIGO", "FIL_CGC") if c not in bruto.columns]
+    if faltando:
+        raise ValueError(f"{arquivo.name}: faltam as colunas {faltando}")
+    bruto = bruto.dropna(subset=["FIL_CODIGO", "FIL_CGC"])
+    cnpj = bruto["FIL_CGC"].str.replace(r"\D", "", regex=True).str.zfill(14)
+    return dict(zip(bruto["FIL_CODIGO"].str.strip().str.zfill(2), cnpj))
+
+
+def lojas_alterdata(por_filial: pd.DataFrame, de_para: dict[str, str], cnpjs: set[str]):
+    """Vendas do Alterdata por data/filial -> por data/cnpj da loja.
+
+    Filial sem CNPJ no cadastro, ou com CNPJ que não é de loja do dim_loja, fica de fora (só conta na rede).
+    Devolve (DataFrame data/cnpj/pecas/valor, lista de avisos).
+    """
+    df = por_filial.assign(cnpj=por_filial["filial"].map(de_para))
+    sem = df[~df["cnpj"].isin(cnpjs)]
+    avisos = [f"filial {f} do Alterdata sem loja no Microvix ({_rs(g['valor'].sum())}): conta só na rede"
+              for f, g in sem.groupby("filial")]
+    df = df[df["cnpj"].isin(cnpjs)]
+    return df.groupby(["data", "cnpj"], as_index=False)[["pecas", "valor"]].sum(), avisos
 
 
 def ler_alterdata(arquivo: Path, cache: Path | None = None) -> pd.DataFrame:
@@ -107,10 +142,11 @@ def ler_alterdata(arquivo: Path, cache: Path | None = None) -> pd.DataFrame:
     return itens
 
 
-def vendas_alterdata(itens: pd.DataFrame, ini: dt.date, fim: dt.date):
-    """Valor e peças líquidos por dia, entre ini e fim, com as regras do Alterdata (ver docstring do módulo).
+def vendas_alterdata(itens: pd.DataFrame, ini: dt.date, fim: dt.date, por_filial: bool = False):
+    """Valor e peças líquidos por dia (e por filial, com por_filial), entre ini e fim, com as regras do
+    Alterdata (ver docstring do módulo).
 
-    Devolve (DataFrame data/pecas/valor, lista de avisos, dict com o que foi descartado).
+    Devolve (DataFrame data[/filial]/pecas/valor, lista de avisos, dict com o que foi descartado).
     """
     avisos = []
     df = itens[(itens["data"] >= ini) & (itens["data"] <= fim)]
@@ -138,7 +174,7 @@ def vendas_alterdata(itens: pd.DataFrame, ini: dt.date, fim: dt.date):
     df = df[~acerto]
 
     dia = (df.assign(pecas=df["quantidade"] * df["sinal"], valor=df["liquido"] * df["sinal"])
-           .groupby("data", as_index=False)[["pecas", "valor"]].sum())
+           .groupby(["data", "filial"] if por_filial else "data", as_index=False)[["pecas", "valor"]].sum())
     return dia, avisos, descarte
 
 
@@ -243,17 +279,29 @@ def _cel(ws, r, c, v, fmt=None, font=F_TXT, fill=None, align=None, border=None):
     return cel
 
 
-def gravar_excel(df, caminho: Path, ano, mes, data_ref, hora_ref, fonte_ant, parcial):
+def gravar_excel(abas, caminho: Path, ano, mes, data_ref, hora_ref, parcial):
+    """Um Excel com uma aba (uma página A4 paisagem) por item de abas.
+
+    abas: lista de dicts com nome (da aba), df (de montar_tabela), escopo ("Rede inteira", "Loja 2 - Bangu"),
+    fonte_ant (texto da fonte do ano anterior) e, opcionalmente, loja (nome que vai no título).
+    """
+    wb = Workbook()
+    wb.remove(wb.active)
+    for aba in abas:
+        ws = wb.create_sheet(aba["nome"][:31])
+        _desenhar_aba(ws, aba["df"], ano, mes, data_ref, hora_ref, aba["fonte_ant"], parcial, aba["escopo"],
+                      aba.get("loja"))
+    wb.save(caminho)
+
+
+def _desenhar_aba(ws, df, ano, mes, data_ref, hora_ref, fonte_ant, parcial, escopo, loja=None):
     rot_atual = f"{MESES[mes - 1].capitalize()} {ano}"
     rot_ant = f"{MESES[mes - 1].capitalize()} {ano - 1}"
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Comparativo diário"
     ws.sheet_view.showGridLines = False
 
-    ws["A1"] = f"Vendas dia a dia: {rot_atual} x {rot_ant}"
+    ws["A1"] = (f"{loja}: v" if loja else "V") + f"endas dia a dia: {rot_atual} x {rot_ant}"
     ws["A1"].font = F_TITULO
-    ws["A2"] = (f"Rede inteira, venda líquida (vendas − devoluções − trocas). Dados até {data_ref:%d/%m/%Y}"
+    ws["A2"] = (f"{escopo}, venda líquida (vendas − devoluções − trocas). Dados até {data_ref:%d/%m/%Y}"
                 + (f", última venda às {hora_ref}" if hora_ref else "")
                 + f". Gerado em {dt.datetime.now():%d/%m/%Y %H:%M}.")
     ws["A2"].font = F_SUB
@@ -332,7 +380,11 @@ def gravar_excel(df, caminho: Path, ano, mes, data_ref, hora_ref, fonte_ant, par
                         "acumulado compara com o dia inteiro do ano anterior.")
     if not tem_ant:
         notas.insert(0, f"SEM DADOS DE {rot_ant.upper()}: confira a extração de vendas do Alterdata em "
-                        "data/raw/import/extracao_vendas.xlsx e rode de novo.")
+                        "data/raw/import/extracao_vendas.xlsx"
+                        + (" e o cadastro de filiais em data/raw/import/extracao_filial.xlsx" if loja else "")
+                        + " e rode de novo.")
+    elif loja and df["valor_acum_ant"].dropna().iloc[-1] == 0 and df["pecas_acum_ant"].dropna().iloc[-1] == 0:
+        notas.insert(0, f"Sem vendas desta loja em {rot_ant}: a variação fica vazia.")
     for j, n in enumerate(notas):
         _cel(ws, fim + 1 + j, 1, n, font=F_SUB)
 
@@ -345,7 +397,6 @@ def gravar_excel(df, caminho: Path, ano, mes, data_ref, hora_ref, fonte_ant, par
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.print_options.horizontalCentered = True
     ws.page_margins.left = ws.page_margins.right = 0.3
-    wb.save(caminho)
 
 
 def _rs(v):
@@ -363,11 +414,32 @@ def gerar_pdf(xlsx: Path) -> Path:
 
 
 # ---------- main ----------
+def ano_anterior_lojas_alterdata(itens, ini_ant, fim_ant, arq_filiais: Path, cnpjs: set[str], fonte_ant: str):
+    """Ano anterior por loja a partir do Alterdata: (DataFrame data/cnpj/pecas/valor ou None, texto da fonte)."""
+    if not arq_filiais.is_file():
+        print(f"AVISO: cadastro de filiais não encontrado ({relativo(arq_filiais)}): "
+              "as lojas saem sem o ano anterior")
+        return None, f"sem dados: cadastro de filiais do Alterdata não encontrado ({arq_filiais.name})"
+    try:
+        de_para = ler_filiais(arq_filiais)
+    except ValueError as e:
+        print(f"AVISO: {e}: as lojas saem sem o ano anterior")
+        return None, f"sem dados: cadastro de filiais do Alterdata ilegível ({arq_filiais.name})"
+    por_filial, _, _ = vendas_alterdata(itens, ini_ant, fim_ant, por_filial=True)   # avisos já impressos
+    df, avisos = lojas_alterdata(por_filial, de_para, cnpjs)
+    for a in avisos:
+        print(f"AVISO: {a}")
+    return df, fonte_ant[:-1] + f", loja pelo CNPJ da filial em {arq_filiais.name})"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--mes", help="mês a comparar, AAAA-MM (padrão: mês da última venda)")
     ap.add_argument("--legado", default=str(ALTERDATA),
                     help="extração de vendas do Alterdata (padrão: data/raw/import/extracao_vendas.xlsx)")
+    ap.add_argument("--filiais", default=str(FILIAIS),
+                    help="cadastro de filiais do Alterdata, de-para filial -> loja pelo CNPJ "
+                         "(padrão: data/raw/import/extracao_filial.xlsx)")
     ap.add_argument("--ate", help="último dia a considerar, AAAA-MM-DD (padrão: ontem)")
     ap.add_argument("--sem-pdf", action="store_true", help="grava só o Excel")
     ap.add_argument("--saida", default=str(SAIDA), help="pasta de saída")
@@ -396,13 +468,21 @@ def main():
     parcial = data_ref >= hoje
 
     atual = vendas_microvix(con, ini, data_ref)
+    atual_lojas = vendas_microvix(con, ini, data_ref, por_loja=True)
+    lojas = con.execute(f"""
+        select codigo_loja, nome_loja, cnpj from read_parquet('{(CUR / 'dim_loja').as_posix()}.parquet')
+        order by codigo_loja
+    """).fetchall()
+    cnpjs = {c for _, _, c in lojas}
 
     # ano anterior: Microvix se cobre o mês inteiro; senão, arquivo legado
     ini_ant = dt.date(ano - 1, mes, 1)
     fim_ant = dt.date(ano - 1, mes, calendar.monthrange(ano - 1, mes)[1])
     anterior, fonte_ant, motivo_sem_ant = None, "sem dados", None
+    anterior_lojas, fonte_ant_lojas = None, None
     if min_data <= ini_ant:
         anterior, fonte_ant = vendas_microvix(con, ini_ant, fim_ant), "Microvix"
+        anterior_lojas = vendas_microvix(con, ini_ant, fim_ant, por_loja=True)
     else:
         arq = Path(args.legado)
         if not arq.is_file():
@@ -426,19 +506,42 @@ def main():
                     if n_ac:
                         fora.append(f"sem {n_ac} lançamento(s) de acerto ({_rs(v_ac)})")
                     fonte_ant = f"Alterdata ({arq.name}" + (", " + ", ".join(fora) if fora else "") + ")"
+                    anterior_lojas, fonte_ant_lojas = ano_anterior_lojas_alterdata(
+                        itens, ini_ant, fim_ant, Path(args.filiais), cnpjs, fonte_ant)
+
+    # venda do Microvix de cnpj que não é loja do dim_loja: só na rede
+    for nome, df_l in ((ano, atual_lojas), (ano - 1, anterior_lojas)):
+        if df_l is not None:
+            sem = df_l[~df_l["cnpj"].isin(cnpjs)]
+            for c, g in sem.groupby("cnpj"):
+                print(f"AVISO: cnpj {c} sem loja no dim_loja ({_rs(g['valor'].sum())} em {nome}): conta só na rede")
 
     df = montar_tabela(atual, anterior, ano, mes, data_ref)
+    abas_lojas = []
+    for codigo, nome, cnpj in lojas:
+        a = atual_lojas[atual_lojas["cnpj"] == cnpj]
+        b = anterior_lojas[anterior_lojas["cnpj"] == cnpj] if anterior_lojas is not None else None
+        abas_lojas.append({
+            "nome": nome, "loja": nome, "df": montar_tabela(a, b, ano, mes, data_ref),
+            "escopo": f"Loja {codigo} - {nome}" + (" (inclui o e-commerce)" if codigo == 1 else ""),
+            "fonte_ant": fonte_ant_lojas or fonte_ant,
+        })
 
     pasta = Path(args.saida)
     pasta.mkdir(parents=True, exist_ok=True)
-    caminho = pasta / f"comparativo_diario_{ano}-{mes:02d}_{data_ref:%Y-%m-%d}.xlsx"
-    gravar_excel(df, caminho, ano, mes, data_ref, hora_ref, fonte_ant, parcial)
-    erro_pdf = None
+    sufixo = f"{ano}-{mes:02d}_{data_ref:%Y-%m-%d}.xlsx"
+    caminho = pasta / f"comparativo_diario_{sufixo}"
+    caminho_lojas = pasta / f"comparativo_diario_lojas_{sufixo}"
+    gravar_excel([{"nome": "Comparativo diário", "df": df, "escopo": "Rede inteira", "fonte_ant": fonte_ant}],
+                 caminho, ano, mes, data_ref, hora_ref, parcial)
+    gravar_excel(abas_lojas, caminho_lojas, ano, mes, data_ref, hora_ref, parcial)
+    erros_pdf = {}
     if not args.sem_pdf:
-        try:
-            gerar_pdf(caminho)
-        except Exception as e:      # sem LibreOffice, PDF aberto num leitor etc.: o Excel já está gravado
-            erro_pdf = str(e)
+        for c in (caminho, caminho_lojas):
+            try:
+                gerar_pdf(c)
+            except Exception as e:  # sem LibreOffice, PDF aberto num leitor etc.: o Excel já está gravado
+                erros_pdf[c] = str(e)
 
     ref = df[df["data"] == data_ref].iloc[0]
     print(f"{MESES[mes - 1]} {ano}, de 1 a {data_ref.day}: {_rs(ref.valor_acum)} e {ref.pecas_acum:.0f} peças")
@@ -449,15 +552,18 @@ def main():
         motivo = motivo_sem_ant or "a extração do Alterdata não pôde ser lida"
         print(f"AVISO: ano anterior em branco: sem vendas de {MESES[mes - 1]} {ano - 1} no Microvix (começa em "
               f"{min_data:%d/%m/%Y}) e {motivo}.")
-    rel = Path(relativo(caminho))
-    print(f"Gravado: {rel}")
-    if args.sem_pdf:
-        return 0
-    if erro_pdf:
-        print(f"ALERTA: PDF não gerado ({erro_pdf})")
-        return 3
-    print(f"Gravado: {rel.with_suffix('.pdf')}")
-    return 0
+    for aba in abas_lojas:
+        r = aba["df"][aba["df"]["data"] == data_ref].iloc[0]
+        var = f" ({r.var_valor_acum:+.1%} no valor)" if pd.notna(r.var_valor_acum) else ""
+        print(f"  {aba['nome']}: {_rs(r.valor_acum)} e {r.pecas_acum:.0f} peças{var}")
+    for c in (caminho, caminho_lojas):
+        rel = Path(relativo(c))
+        print(f"Gravado: {rel}")
+        if not args.sem_pdf and c not in erros_pdf:
+            print(f"Gravado: {rel.with_suffix('.pdf')}")
+    for c, erro in erros_pdf.items():
+        print(f"ALERTA: PDF de {c.name} não gerado ({erro})")
+    return 3 if erros_pdf else 0
 
 
 if __name__ == "__main__":

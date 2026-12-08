@@ -8,7 +8,10 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from comparativo_diario import ler_alterdata, montar_tabela, vendas_alterdata  # noqa: E402
+from openpyxl import load_workbook  # noqa: E402
+
+from comparativo_diario import (gravar_excel, ler_alterdata, ler_filiais, lojas_alterdata,  # noqa: E402
+                                montar_tabela, vendas_alterdata)
 
 D = dt.date
 
@@ -128,6 +131,59 @@ class TestAlterdata(unittest.TestCase):
         nova = ler_alterdata(self.arq, cache)
         self.assertEqual((len(primeira), len(nova)), (len(self.LINHAS), 1))
         self.assertEqual(len(ler_alterdata(self.arq, cache)), 1)   # agora vem do cache
+
+
+MEIER, ILHA, MATRIZ = "61068275000232", "61068275000151", "50786467000187"
+
+
+class TestPorLoja(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pasta = Path(self.tmp.name)
+        itens = ler_alterdata(extracao(self.pasta, TestAlterdata.LINHAS))
+        self.rede, _, _ = vendas_alterdata(itens, D(2025, 12, 1), D(2025, 12, 31))
+        self.filial, _, _ = vendas_alterdata(itens, D(2025, 12, 1), D(2025, 12, 31), por_filial=True)
+        arq = self.pasta / "extracao_filial.xlsx"
+        pd.DataFrame({"FIL_CODIGO": ["15", "6", "23", "10", "01"],         # "6": código como número
+                      "FIL_RAZAO_SOCIAL": ["MEIER", "ILHA", "ECOMMERCE", "BANGU", "ESTOQUE CENTRAL"],
+                      "FIL_CGC": [MEIER, "61.068.275/0001-51", MATRIZ, None, "26712951000187"]}
+                     ).to_excel(arq, index=False)
+        self.de_para = ler_filiais(arq)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_de_para_pelo_cnpj(self):
+        self.assertEqual(self.de_para, {"15": MEIER, "06": ILHA, "23": MATRIZ, "01": "26712951000187"})
+
+    def test_filiais_somam_a_rede(self):
+        self.assertAlmostEqual(self.filial["valor"].sum(), self.rede["valor"].sum())
+        self.assertEqual(self.filial["pecas"].sum(), self.rede["pecas"].sum())
+
+    def test_loja_pela_filial_e_ecommerce_na_matriz(self):
+        lojas, avisos = lojas_alterdata(self.filial, self.de_para, {MEIER, ILHA, MATRIZ})
+        v = lojas.groupby("cnpj")["valor"].sum()
+        self.assertAlmostEqual(v[MEIER], 180.0)       # 300 de venda − 120 de devolução
+        self.assertAlmostEqual(v[ILHA], 100.0)
+        self.assertAlmostEqual(v[MATRIZ], 80.0)       # filial 23 (e-commerce)
+        self.assertEqual(avisos, [])
+
+    def test_filial_sem_loja_fica_so_na_rede_com_aviso(self):
+        lojas, avisos = lojas_alterdata(self.filial, self.de_para, {MEIER, ILHA})   # sem a Matriz
+        self.assertNotIn(MATRIZ, set(lojas["cnpj"]))
+        self.assertTrue(any("filial 23" in a for a in avisos))
+
+    def test_excel_uma_aba_por_loja(self):
+        atual = dias([(D(2026, 12, 1), 1, 10.0)])
+        abas = [{"nome": n, "loja": n, "df": montar_tabela(atual, dias([]), 2026, 12, D(2026, 12, 1)),
+                 "escopo": f"Loja {i} - {n}", "fonte_ant": "teste"} for i, n in enumerate(["Matriz", "Méier"], 1)]
+        arq = self.pasta / "lojas.xlsx"
+        gravar_excel(abas, arq, 2026, 12, D(2026, 12, 1), "18:00", False)
+        wb = load_workbook(arq)
+        self.assertEqual(wb.sheetnames, ["Matriz", "Méier"])
+        self.assertTrue(wb["Méier"]["A1"].value.startswith("Méier: vendas dia a dia"))
+        notas = [c.value for c in wb["Méier"]["A"] if isinstance(c.value, str)]
+        self.assertTrue(any("Sem vendas desta loja" in n for n in notas))
 
 
 if __name__ == "__main__":

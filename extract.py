@@ -5,6 +5,7 @@ Uso:
     python extract.py produtos    # cadastro de produtos (paginação de 5000 por timestamp)
     python extract.py movimento   # vendas; 1ª vez carrega histórico em janelas mensais
     python extract.py estoque     # saldo atual por produto e loja (paginação de 10000 por timestamp)
+    python extract.py vendedores  # cadastro de vendedoras de cada loja (cópia completa a cada execução)
     python extract.py tudo
 """
 import argparse
@@ -77,6 +78,28 @@ def extrair_lojas(cli: MicrovixClient) -> None:
     destino.mkdir(parents=True, exist_ok=True)
     pd.concat(lojas, ignore_index=True).to_parquet(destino / "lojas.parquet", index=False)  # snapshot
     print(f"lojas: {len(grupo)} CNPJs no grupo, {sum(len(x) for x in lojas)} lojas salvas")
+
+
+def extrair_vendedores(cli: MicrovixClient) -> None:
+    """Cadastro de vendedoras (LinxVendedores) de cada loja. O volume é pequeno: baixa tudo e substitui a cópia
+    anterior (raw/LinxVendedores/vendedores.parquet). CPF, telefone, e-mail e endereço ficam fora."""
+    campos = ["cod_vendedor", "nome_vendedor", "nome_exibicao", "tipo_vendedor", "ativo", "data_admissao",
+              "data_saida", "cargo", "funcao", "dt_upd", "timestamp"]
+    partes = []
+    for cnpj in CFG["cnpjs"]:
+        df = cli.chamar("LinxVendedores", cnpjEmp=cnpj)
+        detalhe(f"LinxVendedores {cnpj}: {len(df)} vendedores")
+        if len(df):
+            partes.append(df[[c for c in campos if c in df.columns]].assign(_cnpj_consulta=cnpj))
+    if not partes:
+        aviso("LinxVendedores não devolveu nenhum vendedor")
+        return
+    destino = DATA / "raw" / "LinxVendedores"
+    destino.mkdir(parents=True, exist_ok=True)
+    tudo = pd.concat(partes, ignore_index=True)
+    tudo["_extraido_em"] = dt.datetime.now().isoformat(timespec="seconds")
+    tudo.to_parquet(destino / "vendedores.parquet", index=False)   # snapshot
+    print(f"vendedores: {len(tudo)} registros em {len(partes)} lojas")
 
 
 def extrair_produtos(cli: MicrovixClient, state: dict) -> None:
@@ -162,7 +185,7 @@ def extrair_estoque(cli: MicrovixClient, state: dict) -> None:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("etapa", choices=["lojas", "produtos", "movimento", "estoque", "tudo"])
+    ap.add_argument("etapa", choices=["lojas", "produtos", "movimento", "estoque", "vendedores", "tudo"])
     ap.add_argument("--detalhe", action="store_true", help="mostra linhas por loja e por lote")
     args = ap.parse_args()
     etapa = args.etapa
@@ -178,6 +201,8 @@ def main():
         extrair_movimento(cli, state)
     if etapa in ("estoque", "tudo"):
         extrair_estoque(cli, state)
+    if etapa in ("vendedores", "tudo"):
+        extrair_vendedores(cli)
 
 
 if __name__ == "__main__":

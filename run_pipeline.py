@@ -8,8 +8,9 @@ Etapas, na ordem (entre parênteses, de quem cada uma depende):
     5. estoque         estoque_historico.py          saldo diário, validação, ciclo de vida (transform)
     6. transferencias  proposta_transferencia.py     proposta Loja → Loja e Matriz → Lojas (transform, estoque)
     7. comparativo     comparativo_diario.py         vendas dia a dia x ano anterior (transform)
-    8. pdf             pdf_relatorios.py             PDF do ranking e da cobertura (gold)
-    9. limpeza         limpar_saidas.py              apaga saídas com data e logs antigos (retencao.yaml)
+    8. vendedoras      performance_vendedoras.py     performance de vendedoras (transform)
+    9. pdf             pdf_relatorios.py             PDF do ranking e da cobertura (gold)
+   10. limpeza         limpar_saidas.py              apaga saídas com data e logs antigos (retencao.yaml)
 Todas as saídas ficam em data/gold/<relatório>/.
 
 Regras:
@@ -80,6 +81,7 @@ ETAPAS = [
     Etapa("estoque", "estoque_historico.py", depende_de=("transform",), aceita_colecao=True),
     Etapa("transferencias", "proposta_transferencia.py", depende_de=("transform", "estoque"), gera_pdf=True),
     Etapa("comparativo", "comparativo_diario.py", depende_de=("transform",), gera_pdf=True, timeout_min=15),
+    Etapa("vendedoras", "performance_vendedoras.py", depende_de=("transform",), timeout_min=15),
     Etapa("pdf", "pdf_relatorios.py", depende_de=("gold",), so_pdf=True, timeout_min=15),
     Etapa("limpeza", "limpar_saidas.py", sempre=True, timeout_min=5),
 ]

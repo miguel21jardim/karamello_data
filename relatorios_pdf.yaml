@@ -49,3 +49,20 @@ relatorios:
       Data de entrada no estoque: 12
       Data da última venda: 12
       Dias em estoque: 9
+
+  estoque_colecao:
+    ativo: true
+    arquivo: estoque_loja_colecao/06_estoque_loja_colecao.xlsx   # dentro de data/gold
+    abas: [Por loja]               # só a aba com os blocos por loja (sem as matrizes, a Base e as NOTAS)
+    titulo: "Karamello · Estoque por Loja e Coleção"
+    nome_pdf: estoque_loja_colecao # vira estoque_loja_colecao_AAAA-MM-DD.pdf
+    fonte_pt: 10
+    repetir_linhas: "1:3"          # nota (posição do estoque) e cabeçalho da tabela em toda página
+    bordas: {ativo: true, estilo: thin, cor: "BFBFBF"}
+    colunas:                       # largura em caracteres, por nome do cabeçalho (linha 3)
+      Loja: 20
+      Coleção: {largura: 34, quebrar_linha: true}
+      Peças: 10
+      "% das peças da loja": 11
+      "Valor (R$, preço de venda)": 18
+      "Valor a custo (R$)": 16

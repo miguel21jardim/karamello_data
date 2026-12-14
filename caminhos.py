@@ -32,6 +32,7 @@ RELATORIOS = {
     "evolucao_estoque": "estoque_historico.py: evolucao_estoque_semanal*.xlsx (+ parquet/)",
     "transferencias": "proposta_transferencia.py: proposta_transferencia_*.xlsx e PDFs",
     "comparativo_diario": "comparativo_diario.py: comparativo_diario[_lojas]_AAAA-MM_AAAA-MM-DD.xlsx/.pdf",
+    "marketing_nube": "exportar_contatos_nube.py: contatos_nube_AAAA-MM-DD.csv e exclusoes_AAAA-MM-DD.xlsx",
 }
 
 

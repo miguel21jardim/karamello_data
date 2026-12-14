@@ -26,6 +26,7 @@ RELATORIOS = {
     "vendas_tamanho_linha": "gold.py: 03_vendas_tamanho_linha.xlsx",
     "ameacas_ruptura": "gold.py: 04_ameacas_ruptura.xlsx",
     "valor_medio": "gold.py: 05_valor_medio.xlsx",
+    "estoque_loja_colecao": "estoque_loja_colecao.py: 06_estoque_loja_colecao.xlsx",
     "relatorio_karamello": "relatorio_excel.py: relatorio_karamello_AAAA-MM-DD.xlsx",
     "validacao_estoque": "estoque_historico.py: validacao_saldo_estoque.xlsx (+ parquet/)",
     "ciclo_vida": "estoque_historico.py: ciclo_vida_*.xlsx e dicionario_ciclo_vida.xlsx (+ parquet/)",

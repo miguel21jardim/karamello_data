@@ -4,12 +4,13 @@ Etapas, na ordem (entre parênteses, de quem cada uma depende):
     1. extract         extract.py tudo               Microvix -> data/raw                      [crítica]
     2. transform       transform.py                  raw -> data/curated          (extract)    [crítica]
     3. gold            gold.py                       5 relatórios de estoque      (transform)
-    4. relatorio       relatorio_excel.py            relatório Karamello          (transform)
-    5. estoque         estoque_historico.py          saldo diário, validação, ciclo de vida (transform)
-    6. transferencias  proposta_transferencia.py     proposta Loja → Loja e Matriz → Lojas (transform, estoque)
-    7. comparativo     comparativo_diario.py         vendas dia a dia x ano anterior (transform)
-    8. pdf             pdf_relatorios.py             PDF do ranking e da cobertura (gold)
-    9. limpeza         limpar_saidas.py              apaga saídas com data e logs antigos (retencao.yaml)
+    4. estoque_colecao estoque_loja_colecao.py       estoque por loja x coleção   (transform)
+    5. relatorio       relatorio_excel.py            relatório Karamello          (transform)
+    6. estoque         estoque_historico.py          saldo diário, validação, ciclo de vida (transform)
+    7. transferencias  proposta_transferencia.py     proposta Loja → Loja e Matriz → Lojas (transform, estoque)
+    8. comparativo     comparativo_diario.py         vendas dia a dia x ano anterior (transform)
+    9. pdf             pdf_relatorios.py             PDF do ranking, da cobertura e do estoque por coleção (gold)
+   10. limpeza         limpar_saidas.py              apaga saídas com data e logs antigos (retencao.yaml)
 Todas as saídas ficam em data/gold/<relatório>/.
 
 Regras:
@@ -76,6 +77,7 @@ ETAPAS = [
     Etapa("extract", "extract.py", ("tudo",), critica=True, timeout_min=60),
     Etapa("transform", "transform.py", depende_de=("extract",), critica=True, timeout_min=15),
     Etapa("gold", "gold.py", depende_de=("transform",), aceita_colecao=True, timeout_min=15),
+    Etapa("estoque_colecao", "estoque_loja_colecao.py", depende_de=("transform",), timeout_min=10),
     Etapa("relatorio", "relatorio_excel.py", depende_de=("transform",), timeout_min=15),
     Etapa("estoque", "estoque_historico.py", depende_de=("transform",), aceita_colecao=True),
     Etapa("transferencias", "proposta_transferencia.py", depende_de=("transform", "estoque"), gera_pdf=True),

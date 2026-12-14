@@ -13,7 +13,7 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
                                     ▼
                                  data/curated   (fato_vendas, fato_estoque, dim_produto, dim_loja, ...)
                                     │
-     gold.py · relatorio_excel.py · estoque_historico.py · proposta_transferencia.py
+     gold.py · estoque_loja_colecao.py · relatorio_excel.py · estoque_historico.py · proposta_transferencia.py
      comparativo_diario.py · pdf_relatorios.py
                                     ▼
                                  data/gold/<relatório>/   (Excel, PDF e, quando há, parquet/)
@@ -30,6 +30,7 @@ Todas as saídas para o negócio ficam em `data/gold`, **uma pasta por relatóri
 | `vendas_tamanho_linha/` | `gold.py` | `03_vendas_tamanho_linha.xlsx` |
 | `ameacas_ruptura/` | `gold.py` | `04_ameacas_ruptura.xlsx` |
 | `valor_medio/` | `gold.py` | `05_valor_medio.xlsx` |
+| `estoque_loja_colecao/` | `estoque_loja_colecao.py`, `pdf_relatorios.py` | `06_estoque_loja_colecao.xlsx`, `estoque_loja_colecao_AAAA-MM-DD.pdf` |
 | `relatorio_karamello/` | `relatorio_excel.py` | `relatorio_karamello_AAAA-MM-DD.xlsx` |
 | `comparativo_diario/` | `comparativo_diario.py` | `comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf` (rede) e `comparativo_diario_lojas_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf` (uma página por loja) |
 | `validacao_estoque/` | `estoque_historico.py` | `validacao_saldo_estoque.xlsx`, `parquet/` |
@@ -58,8 +59,9 @@ Arquivos de **nome fixo** são sobrescritos a cada execução (o Power BI lê se
 | `extract.py` | Extração para a camada raw. Etapas: `lojas`, `produtos`, `movimento`, `estoque` ou `tudo`. A primeira carga de movimento vai mês a mês; depois é incremental pelo `timestamp`, guardado em `data/state.json`. |
 | `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda (vendas − devoluções − trocas, valor = `valor_total` do Microvix), de-paras de `ref/` e pendências de cadastro (só aparecem quando existem). `--detalhe` mostra vendas por mês e por loja para conferir com o Microvix. |
 | `gold.py` | Relatórios de estoque da coleção atual: ranking mensal de produtos (top 20), cobertura, vendas por tamanho/linha, ameaças de ruptura e valor médio. |
+| `estoque_loja_colecao.py` | Estoque atual de cada loja por coleção (peças, valor a preço de venda e valor a custo), com toda coleção do cadastro aparecendo para toda loja (zerada quando não há estoque, inclusive coleção sem nenhuma peça na rede) e totais por loja e da rede. Abas Por loja, Peças, Valor, Base (para o Power BI) e NOTAS. Roda no pipeline como etapa `estoque_colecao` (`run_pipeline.bat --so estoque_colecao`). Testes: `python -m unittest tests.test_estoque_loja_colecao -v`. |
 | `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio (`data/gold/relatorio_karamello/`). |
-| `pdf_relatorios.py` | PDF dos relatórios de ranking e de cobertura para imprimir e mandar por WhatsApp (LibreOffice headless), na pasta de cada relatório. Ver [PDF dos relatórios](#pdf-dos-relatórios). |
+| `pdf_relatorios.py` | PDF dos relatórios de ranking, de cobertura e de estoque por loja e coleção para imprimir e mandar por WhatsApp (LibreOffice headless), na pasta de cada relatório. Ver [PDF dos relatórios](#pdf-dos-relatórios). |
 | `estoque_historico.py` | Histórico de estoque: livro-razão de movimentações, saldo diário reconstruído, validação contra o Microvix e ciclo de vida dos produtos. Lógica em `estoque/`, regras e limiares em `estoque/config.py`. Detalhes na seção [Histórico de estoque e ciclo de vida](#histórico-de-estoque-e-ciclo-de-vida). |
 | `proposta_transferencia.py` | Proposta de transferência (pedido T1 v3.1): Loja → Loja e Matriz → Lojas, em um Excel e dois PDFs. Lógica em `transferencias/`, parâmetros em `transferencias.yaml`. Detalhes na seção [Proposta de transferência entre lojas](#proposta-de-transferência-entre-lojas). |
 | `comparativo_diario.py` | Vendas dia a dia do mês atual x mesmo mês do ano anterior (valor, peças, acumulado e variação), com dados **até o dia anterior**, em `data/gold/comparativo_diario/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf` (A4 paisagem, uma página; PDF pelo LibreOffice, como o `pdf_relatorios.py`). Roda todo dia como etapa `comparativo` do pipeline (`run_pipeline.bat --so comparativo`). O ano anterior vem da `fato_vendas` quando ela cobre o mês; antes de jul/2027, da extração de vendas do Alterdata (`data/raw/import/extracao_vendas.xlsx`, colunas `VEN_*`: natureza 41 soma e 21 (devolução) subtrai, valor = `VEN_LIQUIDO`, sem a filial 05 Atacado e sem lançamentos de acerto com valor por peça acima de 3x o preço de tabela; a primeira leitura grava um cache em `data/curated/alterdata_extracao_vendas.parquet`, refeito quando o xlsx muda). **Por loja**: na mesma etapa sai também `comparativo_diario_lojas_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf`, com uma aba/página por loja do `dim_loja` (a Matriz inclui o e-commerce), com as mesmas regras e números que somam a rede. No ano anterior do Alterdata, a loja vem da filial, ligada pelo CNPJ do cadastro de filiais `data/raw/import/extracao_filial.xlsx` (`FIL_CODIGO` → `FIL_CGC` = `cnpj` do `dim_loja`; a filial 23 E-commerce tem o CNPJ da Matriz); filial sem loja conta só na rede, com aviso, e sem o cadastro as lojas saem sem o ano anterior. Uso: `python comparativo_diario.py [--mes 2026-12] [--ate AAAA-MM-DD] [--legado arquivo.xlsx] [--filiais cadastro.xlsx] [--sem-pdf]`. Testes: `python -m unittest tests.test_comparativo_diario -v`. |
@@ -256,6 +258,7 @@ No Linux, use `./run_pipeline.sh` com os mesmos argumentos (ex.: `./run_pipeline
 | `extract` (crítica) | `extract.py tudo` | — |
 | `transform` (crítica) | `transform.py` | extract |
 | `gold` | `gold.py` | transform |
+| `estoque_colecao` | `estoque_loja_colecao.py` | transform |
 | `relatorio` | `relatorio_excel.py` | transform |
 | `estoque` | `estoque_historico.py` | transform |
 | `transferencias` | `proposta_transferencia.py` | transform, estoque (usa a `fato_movimento_estoque`) |
@@ -317,7 +320,8 @@ python -m unittest tests.test_retencao -v
 Gera, na pasta de cada relatório:
 
 - `data/gold/ranking_produtos/ranking_produtos_AAAA-MM-DD.pdf`: aba `Ranking` do `01_ranking_produtos.xlsx` (top 20 do mês);
-- `data/gold/cobertura/cobertura_estoque_AAAA-MM-DD.pdf`: aba `Cobertura` do `02_cobertura.xlsx`.
+- `data/gold/cobertura/cobertura_estoque_AAAA-MM-DD.pdf`: aba `Cobertura` do `02_cobertura.xlsx`;
+- `data/gold/estoque_loja_colecao/estoque_loja_colecao_AAAA-MM-DD.pdf`: só a aba `Por loja` do `06_estoque_loja_colecao.xlsx` (blocos por loja com o total da loja e o total da rede).
 
 Todos em A4 paisagem, com cabeçalho da tabela e nota/legenda repetidos em toda página,
 bordas finas e "Página X de Y". Rodar de novo no mesmo dia sobrescreve. O XLSX original não é alterado:
@@ -328,7 +332,7 @@ o layout é aplicado numa cópia temporária.
 - **Ligar/desligar:** `ativo` em `relatorios_pdf.yaml` (versionado; hoje ligado). Larguras de
   coluna, filtros (cobertura: só estoque atual > 0), bordas e título ficam no mesmo arquivo, um bloco por
   relatório (cada um com seu `ativo`).
-- **Rodar:** a etapa `pdf` roda depois do `gold` no pipeline. Avulso:
+- **Rodar:** a etapa `pdf` roda depois do `gold` e do `estoque_colecao` no pipeline (depende só do `gold`: se o `estoque_colecao` falhar, o PDF dele sai do último Excel gravado, com a data da posição na nota). Avulso:
 
 ```bash
 run_pipeline.bat --so pdf              # depois de o gold já ter rodado

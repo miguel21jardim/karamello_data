@@ -223,8 +223,33 @@ select
 from est
 """)
 
+# Vendedoras (LinxVendedores, extract.py vendedores). Opcional: sem a extração, a dim_vendedor não é gravada
+# e o relatório de performance mostra só o código. O código é do portal: a mesma vendedora pode vir na consulta
+# de mais de uma loja; fica a versão mais recente. Sem CPF, telefone, e-mail ou endereço.
+TABELAS = ["fato_vendas", "fato_entradas", "fato_estoque", "dim_produto", "dim_loja"]
+if (RAW / "LinxVendedores" / "vendedores.parquet").exists():
+    con.sql(f"""
+    create table dim_vendedor as
+    select * exclude (rn) from (
+        select try_cast(cod_vendedor as integer)                                   as cod_vendedor,
+               coalesce(nullif(trim(nome_vendedor), ''), nullif(trim(nome_exibicao), ''),
+                        'Vendedor ' || trim(cod_vendedor))                          as nome_vendedor,
+               coalesce(trim(ativo), '') = 'S'                                      as ativo,
+               cast(try_cast(data_admissao as timestamp) as date)                   as data_admissao,
+               cast(try_cast(data_saida as timestamp) as date)                      as data_saida,
+               nullif(trim(cargo), '')                                              as cargo,
+               row_number() over (partition by try_cast(cod_vendedor as integer)
+                                  order by try_cast("timestamp" as bigint) desc nulls last) as rn
+        from read_parquet('{R}/LinxVendedores/vendedores.parquet', union_by_name = true)
+        where try_cast(cod_vendedor as integer) is not null
+    ) where rn = 1
+    """)
+    TABELAS.append("dim_vendedor")
+else:
+    aviso("sem data/raw/LinxVendedores (rode: python extract.py vendedores); dim_vendedor não gravada")
+
 linhas = {}
-for tabela in ["fato_vendas", "fato_entradas", "fato_estoque", "dim_produto", "dim_loja"]:
+for tabela in TABELAS:
     con.sql(f"copy {tabela} to '{(OUT / tabela).as_posix()}.parquet' (format parquet)")
     linhas[tabela] = con.sql(f"select count(*) from {tabela}").fetchall()[0][0]
 print("curated: " + " · ".join(f"{t} {n:,}" for t, n in linhas.items()))

@@ -32,7 +32,7 @@ carteira_usuarios_fora: [Sistema]    # usuários genéricos do Microvix: as clie
 listas_dias_semana: 6                # segunda a sábado
 listas_contatos_dia: 15              # por vendedora
 listas_intervalo_dias: 14            # a mesma cliente não é chamada de novo antes disso
-listas_pct_controle: 0.10            # das escolhidas, 10% sorteadas não são chamadas (medição)
+listas_pct_controle: 0               # grupo de controle desligado (a medição foi retirada em 18/12/2026)
 listas_dias_novidade: 14             # peça nova = chegou na loja (compra ou transferência) nesses dias e tem estoque
 listas_marcos_dias: [120, 180]       # Ativa/Em risco que completa N dias sem compra na semana
 

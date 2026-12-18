@@ -16,8 +16,8 @@ import performance_vendedoras as PV  # noqa: E402
 D = dt.date
 LOJAS = pd.DataFrame({"cnpj": ["M", "A", "B"], "codigo_loja": [1, 2, 3],
                       "loja": ["1 - Matriz", "2 - Bangu", "3 - Caxias"]})
-CAD = pd.DataFrame({"cod_vendedor": [10, 20, 30], "nome_vendedor": ["Ana", "Bia", "Cris"],
-                    "ativo": [True, True, False], "data_saida": [pd.NaT, pd.NaT, D(2026, 11, 30)]})
+CAD = pd.DataFrame({"cod_vendedor": [10, 20, 30, 99], "nome_vendedor": ["Ana", "Bia", "Cris", "SISTEMA"],
+                    "ativo": [True, True, False, True], "data_saida": [pd.NaT, pd.NaT, D(2026, 11, 30), pd.NaT]})
 
 
 def item(cnpj, doc, data, vend, tipo, qtd, valor, tabela):
@@ -40,6 +40,8 @@ VENDAS = pd.DataFrame([
     # sem vendedora e e-commerce
     item("A", "d7", D(2026, 12, 7), 0, "Venda", 1, 50.0, 50.0),
     item("M", "d8", D(2026, 12, 8), 30, "Venda", 1, 1000.0, 1000.0),
+    # usuário genérico do Microvix numa loja física
+    item("B", "d9", D(2026, 12, 9), 99, "Venda", 1, 900.0, 900.0),
 ])
 
 
@@ -72,9 +74,13 @@ class TestCalculo(unittest.TestCase):
         self.assertAlmostEqual(ana.faturamento, 400.0)         # 200 Bangu + 200 Caxias
         self.assertEqual(ana.lojas, "2 - Bangu, 3 - Caxias")
         self.assertEqual(ana.cupons, 3)
-        self.assertAlmostEqual(ana.participacao, 400 / 850)
+        self.assertAlmostEqual(ana.participacao, 400 / 850)   # Sistema fora do total do ranking
         self.assertAlmostEqual(ana.variacao, 400 / 300 - 1)
         self.assertTrue(pd.isna(self.rank.loc["Bia"].variacao))
+
+    def test_sistema_fica_no_detalhe_e_fora_do_ranking(self):
+        self.assertNotIn("SISTEMA", self.rank.index)
+        self.assertAlmostEqual(self.det.loc[("2026-12", "3 - Caxias", "SISTEMA")].faturamento, 900.0)
 
     def test_ecommerce_fica_no_detalhe(self):
         r = self.det.loc[("2026-12", "1 - Matriz", "Cris")]

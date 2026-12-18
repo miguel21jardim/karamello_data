@@ -1,8 +1,11 @@
 # Karamello Data
 
 Pipeline de dados da rede de lojas Karamello. Extrai vendas, produtos e estoque do ERP **Linx Microvix**
-(WebApi de Saída Padrão), organiza tudo em camadas Parquet e gera relatórios em Excel para a gestão de
-estoque e de vendas. Também tem scripts de apoio para migrar o cadastro de clientes legado para o Microvix.
+(WebApi de Saída Padrão), organiza tudo em camadas Parquet e gera relatórios em Excel e PDF para a gestão
+de estoque, de vendas e da equipe de vendas, rodando todo dia por uma rotina agendada. Além disso tem um
+dashboard local (Streamlit) de performance de produto, a exportação da base de clientes para o **Nuvem
+Marketing** (Nuvemshop), scripts para conferir e migrar o cadastro de clientes legado (Alterdata) para o
+Microvix e uma pasta de análises ad hoc.
 
 ## Fluxo
 
@@ -14,11 +17,16 @@ Microvix (API)  ──extract.py──▶  data/raw       (Parquet bruto, increm
                                  data/curated   (fato_vendas, fato_estoque, dim_produto, dim_loja, ...)
                                     │
      gold.py · estoque_loja_colecao.py · relatorio_excel.py · estoque_historico.py · proposta_transferencia.py
-     comparativo_diario.py · pdf_relatorios.py
+     comparativo_diario.py · performance_vendedoras.py · pdf_relatorios.py
                                     ▼
                                  data/gold/<relatório>/   (Excel, PDF e, quando há, parquet/)
                                     │
                           limpar_saidas.py   (apaga as saídas com data antigas; retencao.yaml)
+
+Fora do pipeline (rodam à mão):
+  exportar_contatos_nube.py   cadastro de clientes (Microvix + Alterdata) → data/gold/marketing_nube/
+  dashboards/                 Streamlit local sobre data/curated
+  adhoc/                      análises pontuais (DuckDB, só leitura de curated e gold)
 ```
 
 Todas as saídas para o negócio ficam em `data/gold`, **uma pasta por relatório** (lista em `caminhos.py`):
@@ -38,15 +46,15 @@ Todas as saídas para o negócio ficam em `data/gold`, **uma pasta por relatóri
 | `evolucao_estoque/` | `estoque_historico.py` | `evolucao_estoque_semanal.xlsx` e `_loja`, `parquet/` |
 | `performance_vendedoras/` | `performance_vendedoras.py` | `performance_vendedoras.xlsx` |
 | `transferencias/` | `proposta_transferencia.py` | `proposta_transferencia_AAAA-MM-DD.xlsx`, `transferencia_lojas_*.pdf`, `transferencia_matriz_*.pdf` |
+| `marketing_nube/` | `exportar_contatos_nube.py` (fora do pipeline) | `contatos_nube_AAAA-MM-DD.csv`, `exclusoes_AAAA-MM-DD.xlsx` |
 
-Arquivos de **nome fixo** são sobrescritos a cada execução (o Power BI lê sempre o mesmo caminho). Arquivos
-**com data** guardam as últimas rodadas e são limpos pelo `limpar_saidas.py` (ver [Limpeza das saídas](#limpeza-das-saídas-com-data)).
+Arquivos de **nome fixo** são sobrescritos a cada execução (nome fixo para quem lê sempre o mesmo caminho).
+Arquivos **com data** guardam as últimas rodadas e são limpos pelo `limpar_saidas.py` (ver [Limpeza das saídas](#limpeza-das-saídas-com-data)).
 
 > **Mudança de dez/2026:** antes, os relatórios ficavam soltos em `data/gold/`, os PDFs em `data/gold/pdf/`,
 > os Parquet em `data/gold/parquet/` e o relatório Karamello e o comparativo em `saidas/`. O
-> `migrar_saidas.py` move o histórico (`python migrar_saidas.py` mostra, `--executar` move). **Fontes do Power
-> BI** que apontavam para `data/gold/*.xlsx` ou `data/gold/parquet/*.parquet` precisam ser reapontadas para a
-> pasta do relatório (ex.: `data/gold/parquet/ciclo_vida_sku.parquet` → `data/gold/ciclo_vida/parquet/ciclo_vida_sku.parquet`).
+> `migrar_saidas.py` move o histórico para a pasta de cada relatório (`python migrar_saidas.py` mostra,
+> `--executar` move).
 
 ## Scripts
 
@@ -60,13 +68,14 @@ Arquivos de **nome fixo** são sobrescritos a cada execução (o Power BI lê se
 | `extract.py` | Extração para a camada raw. Etapas: `lojas`, `produtos`, `movimento`, `estoque` ou `tudo`. A primeira carga de movimento vai mês a mês; depois é incremental pelo `timestamp`, guardado em `data/state.json`. |
 | `transform.py` | Monta a camada curated com DuckDB: dedup pela versão mais recente, regras de venda (vendas − devoluções − trocas, valor = `valor_total` do Microvix), de-paras de `ref/` e pendências de cadastro (só aparecem quando existem). `--detalhe` mostra vendas por mês e por loja para conferir com o Microvix. |
 | `gold.py` | Relatórios de estoque da coleção atual: ranking mensal de produtos (top 20), cobertura, vendas por tamanho/linha, ameaças de ruptura e valor médio. |
-| `estoque_loja_colecao.py` | Estoque atual de cada loja por coleção (peças, valor a preço de venda e valor a custo), com toda coleção do cadastro aparecendo para toda loja (zerada quando não há estoque, inclusive coleção sem nenhuma peça na rede) e totais por loja e da rede. Abas Por loja, Peças, Valor, Base (para o Power BI) e NOTAS. Roda no pipeline como etapa `estoque_colecao` (`run_pipeline.bat --so estoque_colecao`). Testes: `python -m unittest tests.test_estoque_loja_colecao -v`. |
+| `estoque_loja_colecao.py` | Estoque atual de cada loja por coleção (peças, valor a preço de venda e valor a custo), com toda coleção do cadastro aparecendo para toda loja (zerada quando não há estoque, inclusive coleção sem nenhuma peça na rede) e totais por loja e da rede. Abas Por loja, Peças, Valor, Base (os dados em formato de tabela) e NOTAS. Roda no pipeline como etapa `estoque_colecao` (`run_pipeline.bat --so estoque_colecao`). Testes: `python -m unittest tests.test_estoque_loja_colecao -v`. |
 | `relatorio_excel.py` | Relatório Excel formatado de vendas para o negócio (`data/gold/relatorio_karamello/`). |
 | `pdf_relatorios.py` | PDF dos relatórios de ranking, de cobertura e de estoque por loja e coleção para imprimir e mandar por WhatsApp (LibreOffice headless), na pasta de cada relatório. Ver [PDF dos relatórios](#pdf-dos-relatórios). |
 | `estoque_historico.py` | Histórico de estoque: livro-razão de movimentações, saldo diário reconstruído, validação contra o Microvix e ciclo de vida dos produtos. Lógica em `estoque/`, regras e limiares em `estoque/config.py`. Detalhes na seção [Histórico de estoque e ciclo de vida](#histórico-de-estoque-e-ciclo-de-vida). |
 | `proposta_transferencia.py` | Proposta de transferência (pedido T1 v3.1): Loja → Loja e Matriz → Lojas, em um Excel e dois PDFs. Lógica em `transferencias/`, parâmetros em `transferencias.yaml`. Detalhes na seção [Proposta de transferência entre lojas](#proposta-de-transferência-entre-lojas). |
 | `comparativo_diario.py` | Vendas dia a dia do mês atual x mesmo mês do ano anterior (valor, peças, acumulado e variação), com dados **até o dia anterior**, em `data/gold/comparativo_diario/comparativo_diario_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf` (A4 paisagem, uma página; PDF pelo LibreOffice, como o `pdf_relatorios.py`). Roda todo dia como etapa `comparativo` do pipeline (`run_pipeline.bat --so comparativo`). O ano anterior vem da `fato_vendas` quando ela cobre o mês; antes de jul/2027, da extração de vendas do Alterdata (`data/raw/import/extracao_vendas.xlsx`, colunas `VEN_*`: natureza 41 soma e 21 (devolução) subtrai, valor = `VEN_LIQUIDO`, sem a filial 05 Atacado e sem lançamentos de acerto com valor por peça acima de 3x o preço de tabela; a primeira leitura grava um cache em `data/curated/alterdata_extracao_vendas.parquet`, refeito quando o xlsx muda). **Por loja**: na mesma etapa sai também `comparativo_diario_lojas_AAAA-MM_AAAA-MM-DD.xlsx` e `.pdf`, com uma aba/página por loja do `dim_loja` (a Matriz inclui o e-commerce), com as mesmas regras e números que somam a rede. No ano anterior do Alterdata, a loja vem da filial, ligada pelo CNPJ do cadastro de filiais `data/raw/import/extracao_filial.xlsx` (`FIL_CODIGO` → `FIL_CGC` = `cnpj` do `dim_loja`; a filial 23 E-commerce tem o CNPJ da Matriz); filial sem loja conta só na rede, com aviso, e sem o cadastro as lojas saem sem o ano anterior. Uso: `python comparativo_diario.py [--mes 2026-12] [--ate AAAA-MM-DD] [--legado arquivo.xlsx] [--filiais cadastro.xlsx] [--sem-pdf]`. Testes: `python -m unittest tests.test_comparativo_diario -v`. |
 | `performance_vendedoras.py` | Performance de vendedoras (V1, para os donos): vendedora × loja × mês com faturamento líquido, cupons, ticket, peças por cupom, desconto médio realizado, devoluções e trocas, participação na loja e variação contra o mês anterior, mais o ranking do mês (lojas físicas somadas; e-commerce e venda sem vendedora fora do ranking). Devolução e troca ficam com quem lançou. Nomes vêm da `dim_vendedor` (`python extract.py vendedores` + `transform.py`, cadastro sem CPF/telefone/e-mail). Sem meta, comissão e margem nesta versão. Uso: `python performance_vendedoras.py [--mes 2026-11]`. Etapa `vendedoras` do pipeline. Testes: `python -m unittest tests.test_performance_vendedoras -v`. |
+| `exportar_contatos_nube.py` | CSV de contatos para importar no Nuvem Marketing (Nuvemshop), em `data/gold/marketing_nube/`. Entradas: cadastro do Microvix (`LinxClientesFornec`), cadastro do Alterdata (`data/raw/import/extracao_clientes.xlsx`) e vendas do Microvix (`LinxMovimento`, para a loja e a última compra). Usa o e-mail do Microvix e, se não for válido, o do Alterdata, casando por CPF/CNPJ; corrige erros comuns de domínio (`gmai.com` → `gmail.com` etc.); exclui e-mails falsos, descartáveis, gerados automaticamente e internos, e pessoa jurídica; deixa um contato por e-mail (o de compra mais recente). Cada cadastro descartado vai para `exclusoes_AAAA-MM-DD.xlsx` com o motivo. Uso: `python exportar_contatos_nube.py [--atualizar] [--nuvem contatos-da-nuvemshop.csv] [--data AAAA-MM-DD]` (`--atualizar` baixa o cadastro do Microvix de novo; `--nuvem` exclui quem recusou marketing na Nuvemshop). **Não abra e salve o CSV no Excel**: o Excel em português regrava com `;` e a importação quebra. Não roda no pipeline. |
 | `dashboards/` | Dashboard de performance de produto (Streamlit): produtos, tamanhos, categorias e cores. Abrir com `dashboards\abrir_dashboard.bat`. Detalhes em `dashboards/README.md`. |
 | `check.py` | Conferência rápida da camada raw (usada para validar as regras de venda). |
 | `conferir_referencia.py` | Diagnóstico de estoque de uma referência por variação e loja. Uso: `python conferir_referencia.py 012127` |
@@ -117,9 +126,9 @@ cada execução (leva uns 20 segundos).
 | `data/gold/ciclo_vida/ciclo_vida_produto_loja.xlsx` / `ciclo_vida_sku.xlsx` | Modelo x loja / SKU x loja |
 | `data/gold/evolucao_estoque/evolucao_estoque_semanal.xlsx` (e `_loja`) | Curva de vida: modelo x semana com saldo médio, entradas, vendas líquidas e cobertura |
 | `data/gold/ciclo_vida/dicionario_ciclo_vida.xlsx` | Definição de cada coluna |
-| `data/gold/<pasta>/parquet/*.parquet` | As mesmas tabelas em Parquet, para o Power BI, na pasta de cada relatório |
+| `data/gold/<pasta>/parquet/*.parquet` | As mesmas tabelas em Parquet, para leitura por outras ferramentas, na pasta de cada relatório |
 
-As planilhas novas têm o cabeçalho na linha 1 (sem título acima), para o Power BI ler sem ajuste.
+As planilhas novas têm o cabeçalho na linha 1 (sem título acima), para serem lidas como tabela sem ajuste.
 
 **Regras do livro-razão** (todas em `estoque/config.py`):
 
@@ -232,6 +241,32 @@ que deram FALHA; `--detalhe` lista todos.
   corrigido, a pendência "correção de coleção já igual ao Microvix" avisa que a linha pode sair do arquivo.
 - `ModeloImportacaoCliente.xlsx`: modelo de importação de clientes do Microvix.
 
+## Arquivos de entrada manuais (`data/raw/import/`)
+
+Extrações do sistema antigo (Alterdata) que não vêm da API e são colocadas à mão nesta pasta (não versionada):
+
+| Arquivo | Usado por | Para quê |
+|---|---|---|
+| `extracao_vendas.xlsx` | `comparativo_diario.py` | Vendas do ano anterior enquanto a `fato_vendas` não cobre o mês (antes de jul/2027). Outro caminho: `--legado`. |
+| `extracao_filial.xlsx` | `comparativo_diario.py` | Cadastro de filiais: liga a filial do Alterdata à loja pelo CNPJ, para o comparativo por loja. Outro caminho: `--filiais`. |
+| `extracao_clientes.xlsx` (ou `.xls`/`.csv`) | `verificar_clientes.py`, `exportar_contatos_nube.py` | Cadastro de clientes legado: no `verificar_clientes.py`, a base comparada com o Microvix; no `exportar_contatos_nube.py`, o e-mail reserva, a loja e a última compra (este aceita `.xlsx` ou `.csv`). |
+
+O `importar_clientes.py` não lê desta pasta: usa o `data/import/verificacao/nao_encontrados.csv` gerado pelo
+`verificar_clientes.py` e o modelo `ref/ModeloImportacaoCliente.xlsx`, e grava em `data/import/microvix/`.
+
+## Análises ad hoc (`adhoc/`)
+
+Perguntas pontuais do negócio, fora do pipeline: só leem `data/curated` e `data/gold` (por views DuckDB em
+`adhoc/analise.duckdb`, conexão só leitura) e nunca gravam nessas pastas. Cada análise é um notebook ou script
+`AAAA-MM-DD_assunto` e as entregas vão para `adhoc/saidas/` (não versionada). Pergunta que se repete vira
+relatório no pipeline.
+
+```bash
+python adhoc/setup.py      # recria adhoc/analise.duckdb a partir do setup_views.sql
+```
+
+Detalhes, views disponíveis e convenções em [`adhoc/README.md`](adhoc/README.md).
+
 ## Como rodar
 
 ```bash
@@ -265,6 +300,7 @@ No Linux, use `./run_pipeline.sh` com os mesmos argumentos (ex.: `./run_pipeline
 | `estoque` | `estoque_historico.py` | transform |
 | `transferencias` | `proposta_transferencia.py` | transform, estoque (usa a `fato_movimento_estoque`) |
 | `comparativo` | `comparativo_diario.py` | transform |
+| `vendedoras` | `performance_vendedoras.py` | transform |
 | `pdf` | `pdf_relatorios.py` | gold |
 | `limpeza` | `limpar_saidas.py` | — (roda sempre, mesmo depois de uma falha) |
 
@@ -283,6 +319,8 @@ No Linux, use `./run_pipeline.sh` com os mesmos argumentos (ex.: `./run_pipeline
   tracebacks). As etapas só imprimem as tabelas de diagnóstico com `--detalhe`.
 - **Código de saída:** `0` ok · `1` alguma etapa falhou · `2` já estava rodando · `3` concluído com alertas.
   Se der `PermissionError`, quase sempre é uma planilha ou PDF de saída aberto.
+- **Testes:** `python -m unittest tests.test_run_pipeline -v` (orquestração, dependências, logs e trava);
+  `python -m unittest discover -s tests -v` roda todos os testes do projeto.
 
 Exemplo do fim do log:
 

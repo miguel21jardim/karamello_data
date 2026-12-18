@@ -10,7 +10,8 @@ Métricas (termos do knowledge/dicionario-metricas.md):
   com preço de tabela.
 - Devoluções e trocas (R$) e % sobre a venda bruta. Ficam com quem LANÇOU a devolução/troca no Microvix, que
   pode não ser quem fez a venda (decisão da V1, a confirmar com a gestão).
-- Participação = faturamento líquido da vendedora ÷ o da loja no mês (no ranking: ÷ o das lojas físicas).
+- Participação = faturamento líquido da vendedora ÷ o da loja no mês (no ranking: ÷ o total das vendedoras do ranking,
+  sem e-commerce, sem vendedora e sem usuário Sistema).
 - Variação = faturamento líquido contra o mês anterior, na mesma loja (no ranking: somando as lojas).
 
 Regras:
@@ -190,7 +191,7 @@ COLS_RANKING = {
     "posicao": ("Posição", "int", 8), "mes": ("Mês", "txt", 9), "vendedora": ("Vendedora", "txt", 28),
     "cod_vendedor": ("Código", "int", 8), "situacao": ("Situação", "txt", 16), "lojas": ("Lojas", "txt", 22),
     "faturamento": ("Faturamento líquido (R$)", "R$", 16), "faturamento_ant": ("Mês anterior (R$)", "R$", 16),
-    "variacao": ("Var. vs mês anterior", "pct", 11), "participacao": ("Participação nas lojas físicas", "pct", 13),
+    "variacao": ("Var. vs mês anterior", "pct", 11), "participacao": ("Participação no ranking", "pct", 13),
     "cupons": ("Cupons", "int", 9), "ticket": ("Ticket (R$)", "R$", 12), "pecas": ("Peças", "int", 9),
     "pecas_por_cupom": ("Peças por cupom", "dec", 10), "desconto": ("Desconto médio realizado", "pct", 11),
     "venda_bruta": ("Venda bruta (R$)", "R$", 16), "dev_trocas": ("Devoluções + trocas (R$)", "R$", 14),
@@ -265,7 +266,8 @@ def notas(mes_rank: str, parcial: str | None, ultima_venda: dt.date, v: pd.DataF
         ("Desconto médio realizado", "1 − (valor vendido ÷ valor a preço de tabela da época), nos itens de venda "
                                      "com preço de tabela"),
         ("Devoluções + trocas", "Valor das peças devolvidas e das peças que voltaram em troca. % = ÷ venda bruta"),
-        ("Participação", "Faturamento líquido da vendedora ÷ o da loja no mês (Ranking: ÷ o das lojas físicas)"),
+        ("Participação", "Faturamento líquido da vendedora ÷ o da loja no mês (Ranking: ÷ o total das "
+                         "vendedoras do Ranking, sem e-commerce, sem vendedora e sem usuário Sistema)"),
         ("Var. vs mês anterior", "Faturamento líquido do mês ÷ o do mês anterior − 1 (na mesma loja; no "
                                  "Ranking, somando as lojas). Vazio quando não vendeu no mês anterior. "
                                  "Atenção: mês parcial comparado com mês fechado"),

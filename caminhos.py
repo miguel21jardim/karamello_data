@@ -35,6 +35,7 @@ RELATORIOS = {
     "comparativo_diario": "comparativo_diario.py: comparativo_diario[_lojas]_AAAA-MM_AAAA-MM-DD.xlsx/.pdf",
     "marketing_nube": "exportar_contatos_nube.py: contatos_nube_AAAA-MM-DD.csv e exclusoes_AAAA-MM-DD.xlsx",
     "performance_vendedoras": "performance_vendedoras.py: performance_vendedoras.xlsx",
+    "crm": "crm_clientes.py: clientes_segmentos.parquet e crm_clientes.xlsx",
 }
 
 

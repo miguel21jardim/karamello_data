@@ -1,0 +1,51 @@
+# Parâmetros do CRM (estratégia de 18/12/2026). Versionado e sem segredos: mudou um corte aqui,
+# a próxima rodada do crm_clientes.py já usa. Nada disso fica no código.
+
+# Segmentos (aprovados pelo Miguel em 18/12/2026), em dias desde a última compra
+dias_nova: 60            # Nova: 1 compra, há até N dias, sem compra anterior no Alterdata
+dias_ativa: 180          # Ativa: última compra até N dias (VIP também exige estar dentro deste corte)
+dias_em_risco: 365       # Em risco: de dias_ativa+1 até N
+dias_inativa: 730        # Inativa: de dias_em_risco+1 até N; acima disso, Adormecida
+
+vip_pct: 0.10            # VIP: os 10% de maior valor nos últimos vip_janela_dias (entre as clientes do CRM)
+vip_janela_dias: 365     # o Microvix tem venda por cliente só desde jul/2026: até completar, usa o que houver
+
+# Revendedora (segmento próprio): por padrão só quem está em ref/crm_ajustes.csv com tipo revendedora.
+# true = também todo cadastro marcado como atacado no Alterdata (18 mil cadastros; confirmar antes de ligar).
+revendedora_por_atacado_alterdata: false
+
+# Cadastro do Alterdata (data/raw/import), ligado ao Microvix pelo CPF.
+alterdata_clientes: data/raw/import/extracao_clientes.xlsx
+alterdata_vendedores: data/raw/import/extracao_vendedores.xlsx
+
+# E-mails que não contam como válidos (além do formato): placeholder e domínios descartáveis já vistos
+emails_invalidos: [email@email.com]
+dominios_invalidos: [uorak.com, kaksjhdh.site, prohisi.store, mainkask.site]
+
+# Carteiras (etapa 4): de quem é cada cliente
+carteira_janela_dias: 365            # a cliente fica com a vendedora que mais vendeu para ela nesta janela
+carteira_dias_vendedora_ativa: 60    # só tem carteira quem vendeu na loja nos últimos N dias...
+carteira_min_cupons: 10              # ...com pelo menos N cupons (e está ativa, sem data de saída)
+carteira_usuarios_fora: [Sistema]    # usuários genéricos do Microvix: as clientes deles são redistribuídas
+
+# Listas da semana (etapa 5, crm_listas.py)
+listas_dias_semana: 6                # segunda a sábado
+listas_contatos_dia: 15              # por vendedora
+listas_intervalo_dias: 14            # a mesma cliente não é chamada de novo antes disso
+listas_pct_controle: 0.10            # das escolhidas, 10% sorteadas não são chamadas (medição)
+listas_dias_novidade: 14             # peça nova = chegou na loja (compra ou transferência) nesses dias e tem estoque
+listas_marcos_dias: [120, 180]       # Ativa/Em risco que completa N dias sem compra na semana
+
+# Mensagem pronta de cada motivo (a vendedora pode mudar antes de enviar). Campos: {nome} (primeiro nome da
+# cliente), {assinatura} ("a Ana, da Karamello Bangu"), {peca} (peça sugerida), {dias} (marco).
+# Sem desconto: o benefício ainda não foi decidido pelos donos.
+mensagens:
+  aniversario: "Oi, {nome}! Aqui é {assinatura}. Passando para te desejar um feliz aniversário! Que seu dia seja lindo. Quando quiser, vem comemorar com a gente."
+  agradecimento: "Oi, {nome}! Aqui é {assinatura}. Obrigada pela sua compra! Espero que tenha gostado. Qualquer dúvida de tamanho ou troca, é só me chamar por aqui."
+  segunda_compra: "Oi, {nome}! Aqui é {assinatura}. Chegaram novidades que têm a sua cara. Quer que eu te mande umas fotos?"
+  vip_novidade: "Oi, {nome}! Aqui é {assinatura}. Separei uma novidade para você: {peca}, no seu tamanho. Quer que eu te mande foto?"
+  chegou_tamanho: "Oi, {nome}! Aqui é {assinatura}. Chegou {peca} no seu tamanho e lembrei de você. Quer que eu te mande foto?"
+  marco: "Oi, {nome}! Aqui é {assinatura}. Faz um tempinho que você não passa por aqui! Chegou muita coisa nova. Quer que eu te mande umas fotos?"
+  reativacao: "Oi, {nome}! Aqui é {assinatura}. Tudo bem? A loja está cheia de novidades e lembrei de você. Quer que eu te mande fotos das peças novas?"
+
+pasta_saida: data/gold/crm

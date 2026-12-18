@@ -6,6 +6,7 @@ Uso:
     python extract.py movimento   # vendas; 1ª vez carrega histórico em janelas mensais
     python extract.py estoque     # saldo atual por produto e loja (paginação de 10000 por timestamp)
     python extract.py vendedores  # cadastro de vendedoras de cada loja (cópia completa a cada execução)
+    python extract.py clientes    # cadastro de clientes (incremental por timestamp, atualiza o snapshot)
     python extract.py tudo
 """
 import argparse
@@ -25,6 +26,7 @@ DATA = RAIZ / CFG.get("pasta_dados", "data")
 STATE_FILE = DATA / "state.json"
 LIMITE_PRODUTOS = 5000
 LIMITE_ESTOQUE = 10000
+LIMITE_CLIENTES = 5000
 HOJE = dt.date.today()
 EXECUCAO = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -183,9 +185,46 @@ def extrair_estoque(cli: MicrovixClient, state: dict) -> None:
     print(f"estoque: {total:,} registros novos/alterados em {len(CFG['cnpjs'])} lojas")
 
 
+def extrair_clientes(cli: MicrovixClient, state: dict) -> None:
+    # Cadastro de clientes é do portal: basta um CNPJ. Diferente das outras etapas, o raw é um SNAPSHOT
+    # único (raw/LinxClientesFornec/clientes.parquet, já usado pelo verificar_clientes.py e pelo
+    # exportar_contatos_nube.py): busca só o que mudou desde o último timestamp e faz o upsert por cod_cliente.
+    cnpj = CFG["cnpjs"][0]
+    k = f"LinxClientesFornec|{cnpj}"
+    arq = DATA / "raw" / "LinxClientesFornec" / "clientes.parquet"
+    atual = pd.read_parquet(arq) if arq.exists() else pd.DataFrame()
+    ts = state.get(k)
+    if ts is None:  # 1ª vez nesta etapa: continua do snapshot que já existe (ou do zero)
+        ts = int(pd.to_numeric(atual["timestamp"]).max()) if "timestamp" in atual else 0
+    novos, lote = [], 0
+    while True:
+        df = cli.chamar("LinxClientesFornec", cnpjEmp=cnpj, data_inicial="1900-01-01",
+                        data_fim=HOJE.isoformat(), timestamp=ts)
+        if df.empty:
+            break
+        lote += 1
+        df.columns = [c.lower() for c in df.columns]
+        novos.append(df)
+        ts = max_ts(df)
+        detalhe(f"LinxClientesFornec lote {lote}: {len(df)} registros (timestamp {ts})")
+        if len(df) < LIMITE_CLIENTES:
+            break
+    if novos:
+        todos = pd.concat([atual] + novos, ignore_index=True)
+        todos = (todos.assign(_ts=pd.to_numeric(todos["timestamp"]))
+                 .sort_values("_ts").drop_duplicates("cod_cliente", keep="last").drop(columns="_ts"))
+        arq.parent.mkdir(parents=True, exist_ok=True)
+        tmp = arq.with_suffix(".tmp")
+        todos.to_parquet(tmp, index=False)
+        tmp.replace(arq)  # escrita atômica: quem lê o snapshot nunca pega arquivo pela metade
+    state[k] = ts
+    salvar_state(state)  # só depois de gravar o snapshot
+    print(f"clientes: {sum(len(d) for d in novos):,} cadastros novos/alterados")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("etapa", choices=["lojas", "produtos", "movimento", "estoque", "vendedores", "tudo"])
+    ap.add_argument("etapa", choices=["lojas", "produtos", "movimento", "estoque", "vendedores", "clientes", "tudo"])
     ap.add_argument("--detalhe", action="store_true", help="mostra linhas por loja e por lote")
     args = ap.parse_args()
     etapa = args.etapa
@@ -203,6 +242,14 @@ def main():
         extrair_estoque(cli, state)
     if etapa in ("vendedores", "tudo"):
         extrair_vendedores(cli)
+    if etapa == "clientes":
+        extrair_clientes(cli, state)
+    elif etapa == "tudo":
+        # o cadastro de clientes serve só ao CRM: se falhar, avisa e não derruba a extração (etapa crítica)
+        try:
+            extrair_clientes(cli, state)
+        except Exception as e:  # noqa: BLE001
+            aviso(f"clientes: falhou ({e}); o cadastro de clientes fica como estava")
 
 
 if __name__ == "__main__":

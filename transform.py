@@ -108,6 +108,7 @@ select
     trim(hora_lancamento)                                  as hora,
     try_cast(cod_produto as bigint)                        as cod_produto,
     try_cast(cod_vendedor as integer)                      as cod_vendedor,
+    try_cast(codigo_cliente as bigint)                     as cod_cliente,   -- 1 = CONSUMIDOR FINAL (CRM)
     case op when 'DS' then 'Devolução' when 'E' then 'Troca' else 'Venda' end as tipo_movimento,
     sinal * try_cast(quantidade as double)                 as quantidade,
     round(sinal * try_cast(valor_total as double), 2)      as valor_liquido,

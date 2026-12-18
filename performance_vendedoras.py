@@ -17,6 +17,7 @@ Regras:
 - E-commerce = vendas da Matriz (loja 1): todas as vendas registradas no CNPJ da Matriz são do site. Aparecem
   no detalhe e no resumo por loja, mas ficam fora do ranking das vendedoras.
 - Venda sem vendedora (código vazio ou 0) vira "Sem vendedora": entra no detalhe, fora do ranking.
+- Usuário genérico "Sistema" do Microvix (USUARIOS_SISTEMA): entra no detalhe, fora do ranking.
 - Nome da vendedora: data/curated/dim_vendedor.parquet (python extract.py vendedores + transform.py). Sem ela,
   o relatório sai só com o código.
 - Mês parcial: o mês do último dia com venda na fato_vendas, se esse dia não é o último do mês.
@@ -42,6 +43,8 @@ from log_etapa import aviso
 
 CODIGO_ECOMMERCE = 1            # ref/lojas.csv: 1 - Matriz (e-commerce)
 SEM_VENDEDORA = "Sem vendedora"
+# usuários genéricos do Microvix (não são pessoas): ficam no detalhe, fora do Ranking. Nome em minúsculas.
+USUARIOS_SISTEMA = {"sistema"}
 ARQUIVO = "performance_vendedoras.xlsx"
 
 
@@ -80,6 +83,10 @@ def _derivadas(df: pd.DataFrame) -> pd.DataFrame:
 
 def mes_anterior(mes: str) -> str:
     return (pd.Period(mes, "M") - 1).strftime("%Y-%m")
+
+
+def eh_sistema(v: pd.DataFrame) -> pd.Series:
+    return v["vendedora"].astype("string").str.strip().str.lower().isin(USUARIOS_SISTEMA).fillna(False)
 
 
 def preparar(vendas: pd.DataFrame, lojas: pd.DataFrame, vendedores: pd.DataFrame | None) -> pd.DataFrame:
@@ -128,7 +135,7 @@ def detalhe_vendedora_loja_mes(v: pd.DataFrame) -> pd.DataFrame:
 
 def ranking(v: pd.DataFrame, mes: str) -> pd.DataFrame:
     """Vendedoras das lojas físicas no mês, somando as lojas em que venderam. Fora e-commerce e sem vendedora."""
-    fisica = v[(v["canal"] == "Loja física") & v["cod_vendedor"].notna()]
+    fisica = v[(v["canal"] == "Loja física") & v["cod_vendedor"].notna() & ~eh_sistema(v)]
     chave = ["cod_vendedor", "vendedora", "situacao"]
 
     def consolidar(m):
@@ -271,6 +278,8 @@ def notas(mes_rank: str, parcial: str | None, ultima_venda: dt.date, v: pd.DataF
                           f"dos quais R$ {sem_fis:,.2f} em lojas físicas "
                           f"({sem_fis / fisica['valor_liquido'].sum():.1%} da venda delas). Fora do Ranking"
                           if fisica["valor_liquido"].sum() else "Fora do Ranking"),
+        ("Usuário Sistema", "Vendas lançadas pelo usuário genérico \"Sistema\" do Microvix: aparecem no "
+                            "detalhe e no resumo por loja, fora do Ranking"),
         ("Vendedora em mais de uma loja", "No detalhe, uma linha por loja; no Ranking, as lojas somadas"),
         ("Situação", "Do cadastro do Microvix: Ativa, Inativa/desligada ou Sem cadastro"
                      + ("" if tem_cadastro else ". Cadastro não extraído: rode python extract.py vendedores "

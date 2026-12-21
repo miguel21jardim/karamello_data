@@ -3,14 +3,14 @@
 Etapas, na ordem (entre parênteses, de quem cada uma depende):
     1. extract         extract.py tudo               Microvix -> data/raw                      [crítica]
     2. transform       transform.py                  raw -> data/curated          (extract)    [crítica]
-    3. gold            gold.py                       5 relatórios de estoque      (transform)
+    3. gold            gold.py                       6 relatórios de estoque      (transform)
     4. estoque_colecao estoque_loja_colecao.py       estoque por loja x coleção   (transform)
     5. relatorio       relatorio_excel.py            relatório Karamello          (transform)
     6. estoque         estoque_historico.py          saldo diário, validação, ciclo de vida (transform)
     7. transferencias  proposta_transferencia.py     proposta Loja → Loja e Matriz → Lojas (transform, estoque)
     8. comparativo     comparativo_diario.py         vendas dia a dia x ano anterior (transform)
     9. vendedoras      performance_vendedoras.py     performance de vendedoras (transform)
-   10. pdf             pdf_relatorios.py             PDF do ranking, da cobertura e do estoque por coleção (gold)
+   10. pdf             pdf_relatorios.py             PDF do ranking (geral e por loja), da cobertura e do estoque por coleção (gold)
    11. limpeza         limpar_saidas.py              apaga saídas com data e logs antigos (retencao.yaml)
 Todas as saídas ficam em data/gold/<relatório>/.
 

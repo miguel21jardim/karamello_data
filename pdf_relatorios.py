@@ -32,6 +32,7 @@ from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.page import PageMargins
+from openpyxl.worksheet.pagebreak import Break, RowBreak
 
 RAIZ = Path(__file__).resolve().parent
 CONFIG_PDF = RAIZ / "relatorios_pdf.yaml"
@@ -60,6 +61,7 @@ ALINHAMENTOS = {"esquerda": "left", "centro": "center", "direita": "right"}
 PADRAO_RELATORIO = {
     "ativo": True, "abas": None, "titulo": None, "fonte_pt": 10, "repetir_linhas": "1:3",
     "bordas": {"ativo": True, "estilo": "thin", "cor": "BFBFBF"}, "filtros": [], "colunas": {},
+    "quebra_pagina_por": None,     # nome de coluna: nova página sempre que o valor dela muda (ex.: Loja)
 }
 
 
@@ -247,6 +249,24 @@ def aplicar_filtros(ws, filtros: list[dict]) -> int:
     return len(apagar)
 
 
+def aplicar_quebras(ws, coluna: str | None) -> int:
+    """Quebra de página manual antes de cada linha em que o valor de `coluna` muda (ex.: uma loja por
+    página). Devolve quantas quebras foram postas. Sem coluna, não faz nada."""
+    if not coluna:
+        return 0
+    cab = mapa_cabecalho(ws)
+    if coluna not in cab:
+        raise ErroPDF(f"aba '{ws.title}': coluna da quebra de página '{coluna}' não existe no cabeçalho "
+                      f"(colunas: {', '.join(cab)})")
+    col = cab[coluna]
+    ws.row_breaks = RowBreak()
+    ultima = LINHA_CAB + linhas_de_dados(ws)
+    for i in range(LINHA_CAB + 2, ultima + 1):
+        if ws.cell(i, col).value != ws.cell(i - 1, col).value:
+            ws.row_breaks.append(Break(id=i - 1))      # quebra depois da linha i - 1
+    return len(ws.row_breaks.brk)
+
+
 def linhas_de_dados(ws) -> int:
     """Quantidade de linhas de dados (abaixo do cabeçalho) com algum valor."""
     n = 0
@@ -360,6 +380,7 @@ def preparar_copia(origem: Path, destino: Path, cfg: dict, gerado_em: dt.datetim
             avisos.append(f"aba '{nome}': {removidas} linha(s) removida(s) pelos filtros do PDF")
         n = linhas_de_dados(ws)
         total += n
+        aplicar_quebras(ws, cfg["quebra_pagina_por"])
         aplicar_layout(ws, cfg, gerado_em, avisos)
     wb.save(destino)
     return total

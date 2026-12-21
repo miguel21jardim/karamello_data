@@ -33,3 +33,18 @@ def top_mensal(df: pd.DataFrame, n: int = TOP_N, pecas: str = "pecas",
                             na_position="last").head(n).reset_index(drop=True)
     base.insert(0, "rank", range(1, len(base) + 1))
     return base
+
+
+def top_mensal_por_loja(df: pd.DataFrame, loja: str = "loja", ordem_loja: str | None = None,
+                        n: int = TOP_N, **colunas) -> pd.DataFrame:
+    """top_mensal aplicado a cada loja separadamente (rank 1..n dentro da loja).
+
+    As lojas saem na ordem de ordem_loja (ex.: código da loja) ou, sem ela, pelo nome. Loja sem
+    nenhuma referência com venda líquida > 0 no período não aparece.
+    """
+    chave = ordem_loja or loja
+    partes = [top_mensal(g, n=n, **colunas) for _, g in df.sort_values(chave).groupby(chave, sort=True)]
+    partes = [p for p in partes if len(p)]
+    if not partes:
+        return top_mensal(df.iloc[0:0], n=n, **colunas)
+    return pd.concat(partes, ignore_index=True)

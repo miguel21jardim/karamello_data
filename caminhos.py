@@ -21,7 +21,7 @@ CONFIG = RAIZ / "config.yaml"
 
 # Pastas dos relatórios em data/gold (nome da pasta -> o que tem nela)
 RELATORIOS = {
-    "ranking_produtos": "gold.py: 01_ranking_produtos.xlsx (+ PDF do pdf_relatorios.py)",
+    "ranking_produtos": "gold.py: 01_ranking_produtos.xlsx e 01_ranking_produtos_lojas.xlsx (+ PDFs do pdf_relatorios.py)",
     "cobertura": "gold.py: 02_cobertura.xlsx (+ PDF do pdf_relatorios.py)",
     "vendas_tamanho_linha": "gold.py: 03_vendas_tamanho_linha.xlsx",
     "ameacas_ruptura": "gold.py: 04_ameacas_ruptura.xlsx",

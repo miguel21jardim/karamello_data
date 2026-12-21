@@ -35,7 +35,7 @@ Todas as saídas para o negócio ficam em `data/gold`, **uma pasta por relatóri
 
 | Pasta em `data/gold/` | Gerado por | Arquivos |
 |---|---|---|
-| `ranking_produtos/` | `gold.py`, `pdf_relatorios.py` | `01_ranking_produtos.xlsx`, `ranking_produtos_AAAA-MM-DD.pdf` |
+| `ranking_produtos/` | `gold.py`, `pdf_relatorios.py` | `01_ranking_produtos.xlsx`, `01_ranking_produtos_lojas.xlsx`, `ranking_produtos[_lojas]_AAAA-MM-DD.pdf` |
 | `cobertura/` | `gold.py`, `pdf_relatorios.py` | `02_cobertura.xlsx`, `cobertura_estoque_AAAA-MM-DD.pdf` |
 | `vendas_tamanho_linha/` | `gold.py` | `03_vendas_tamanho_linha.xlsx` |
 | `ameacas_ruptura/` | `gold.py` | `04_ameacas_ruptura.xlsx` |
@@ -94,6 +94,8 @@ Arquivos **com data** guardam as últimas rodadas e são limpos pelo `limpar_sai
 - **Ranking de produtos** (`01_ranking_produtos.xlsx`) = top 20 referências da coleção atual por peças vendidas
   no **mês corrente** (dia 1 até o último dia com venda; muda de mês sozinho). Empate: maior faturamento,
   depois referência. Estoque atual = posição de hoje.
+- **Ranking de produtos por loja** (`01_ranking_produtos_lojas.xlsx`) = o mesmo ranking, com as mesmas regras
+  aplicadas a cada loja: top 20 de cada loja no mês, com vendas e estoque atual só da loja.
 - **Cobertura (dias)** = estoque atual ÷ venda média diária dos últimos 30 dias.
   Baixa: menos de 20 dias · Adequada: de 20 a 45 · Excesso: mais de 45.
   O relatório de cobertura (`02_cobertura.xlsx`, abas Cobertura e Resumo) lista só referências com
@@ -373,6 +375,7 @@ python -m unittest tests.test_retencao -v
 Gera, na pasta de cada relatório:
 
 - `data/gold/ranking_produtos/ranking_produtos_AAAA-MM-DD.pdf`: aba `Ranking` do `01_ranking_produtos.xlsx` (top 20 do mês);
+- `data/gold/ranking_produtos/ranking_produtos_lojas_AAAA-MM-DD.pdf`: aba `Ranking por loja` do `01_ranking_produtos_lojas.xlsx` (top 20 do mês de cada loja, uma loja por página; opção `quebra_pagina_por` do `relatorios_pdf.yaml`);
 - `data/gold/cobertura/cobertura_estoque_AAAA-MM-DD.pdf`: aba `Cobertura` do `02_cobertura.xlsx`;
 - `data/gold/estoque_loja_colecao/estoque_loja_colecao_AAAA-MM-DD.pdf`: só a aba `Por loja` do `06_estoque_loja_colecao.xlsx` (blocos por loja com o total da loja e o total da rede).
 

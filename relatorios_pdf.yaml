@@ -66,3 +66,23 @@ relatorios:
       "% das peças da loja": 11
       "Valor (R$, preço de venda)": 18
       "Valor a custo (R$)": 16
+
+  ranking_lojas:
+    ativo: true
+    arquivo: ranking_produtos/01_ranking_produtos_lojas.xlsx  # dentro de data/gold
+    abas: [Ranking por loja]
+    titulo: "Karamello · Ranking de Produtos do Mês por Loja"   # mês e período saem na nota (linha 1)
+    nome_pdf: ranking_produtos_lojas   # vira ranking_produtos_lojas_AAAA-MM-DD.pdf
+    fonte_pt: 10
+    repetir_linhas: "1:3"          # nota (coleção e mês) e cabeçalho da tabela em toda página
+    bordas: {ativo: true, estilo: thin, cor: "BFBFBF"}
+    quebra_pagina_por: Loja        # uma loja por página
+    colunas:                       # mesmas larguras do ranking, mais a coluna Loja
+      Loja: 16
+      Rank: {largura: 7, alinhamento: centro}
+      Referência: {largura: 14, quebrar_linha: true}
+      Produto: {largura: 40, quebrar_linha: true}
+      Linha: 20
+      Peças vendidas: 10
+      Faturamento líquido (R$): 15
+      Estoque atual na loja: 9

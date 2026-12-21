@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pdf_relatorios as P  # noqa: E402
 from regras_cobertura import somente_com_estoque  # noqa: E402
-from regras_ranking import periodo_mes, rotulo_mes, top_mensal  # noqa: E402
+from regras_ranking import periodo_mes, rotulo_mes, top_mensal, top_mensal_por_loja  # noqa: E402
 
 CAB = ["Referência", "Produto", "Linha", "Estoque atual", "Peças vendidas (30 dias)", "Venda média/dia",
        "Cobertura (dias)", "Classificação", "Data de entrada no estoque", "Data da última venda",
@@ -458,6 +458,57 @@ class TestLayoutRanking(TmpTestCase):
         ws = load_workbook(self.tmp / "copia.xlsx")["Ranking"]
         self.assertEqual(ws.print_title_rows, "$1:$3")
         self.assertEqual(ws.cell(4, 1).alignment.horizontal, "center")
+
+
+class TestRankingPorLoja(TmpTestCase):
+    def test_top_por_loja(self):
+        df = pd.DataFrame({
+            "loja": ["2 - B"] * 3 + ["1 - A"] * 25 + ["3 - C"],
+            "codigo_loja": [2] * 3 + [1] * 25 + [3],
+            "referencia": ["X", "Y", "Z"] + [f"R{i:02d}" for i in range(25)] + ["W"],
+            "pecas": [1, 3, 2] + list(range(25)) + [0],
+            "faturamento": [1.0] * 29})
+        out = top_mensal_por_loja(df, ordem_loja="codigo_loja")
+        self.assertEqual(out["loja"].drop_duplicates().tolist(), ["1 - A", "2 - B"])   # C sem venda sai
+        a = out[out["loja"] == "1 - A"]
+        self.assertEqual(len(a), 20)                                    # top 20 dentro da loja
+        self.assertEqual(a["rank"].tolist(), list(range(1, 21)))
+        b = out[out["loja"] == "2 - B"]
+        self.assertEqual(b["referencia"].tolist(), ["Y", "Z", "X"])
+        self.assertEqual(b["rank"].tolist(), [1, 2, 3])                 # rank recomeça em cada loja
+
+    def test_sem_venda_nenhuma(self):
+        df = pd.DataFrame({"loja": ["A"], "referencia": ["X"], "pecas": [0], "faturamento": [0.0]})
+        self.assertEqual(len(top_mensal_por_loja(df)), 0)
+
+    def _xlsx(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Ranking por loja"
+        ws["A1"] = "Coleção TESTE · top 20 em cada loja"
+        cab = ["Loja"] + CAB_RANKING[:-1] + ["Estoque atual na loja"]
+        for j, c in enumerate(cab, start=1):
+            ws.cell(3, j, c)
+        for loja in ["1 - A", "2 - B", "3 - C"]:
+            for i in range(1, 4):
+                ws.append([loja, i, f"REF{i}", f"PRODUTO {i}", "CAMISA", 10 - i, 100.0, 2])
+        wb.save(self.tmp / "01_ranking_produtos_lojas.xlsx")
+        return self.tmp / "01_ranking_produtos_lojas.xlsx"
+
+    def test_uma_loja_por_pagina_sem_avisos(self):
+        cfg = P.carregar_config(P.CONFIG_PDF)["relatorios"]["ranking_lojas"]
+        self.assertEqual(cfg["arquivo"], "ranking_produtos/01_ranking_produtos_lojas.xlsx")
+        avisos = []
+        n = P.preparar_copia(self._xlsx(), self.tmp / "copia.xlsx", cfg, AGORA, avisos)
+        self.assertEqual(n, 9)
+        self.assertEqual(avisos, [])
+        ws = load_workbook(self.tmp / "copia.xlsx")["Ranking por loja"]
+        self.assertEqual([b.id for b in ws.row_breaks.brk], [6, 9])     # depois da última linha de A e de B
+
+    def test_coluna_da_quebra_inexistente(self):
+        cfg = {**P.carregar_config(P.CONFIG_PDF)["relatorios"]["ranking_lojas"], "quebra_pagina_por": "Nada"}
+        with self.assertRaises(P.ErroPDF):
+            P.preparar_copia(self._xlsx(), self.tmp / "copia.xlsx", cfg, AGORA, [])
 
 
 def _soffice_ou_none():

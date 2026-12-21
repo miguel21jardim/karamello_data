@@ -7,6 +7,7 @@ Rodar depois do transform.py:
 
 Saída (sobrescreve a cada execução, nomes fixos para o Power BI ler depois), uma pasta por relatório:
     data/gold/ranking_produtos/01_ranking_produtos.xlsx
+    data/gold/ranking_produtos/01_ranking_produtos_lojas.xlsx  (mesmo ranking, top 20 de cada loja)
     data/gold/cobertura/02_cobertura.xlsx
     data/gold/vendas_tamanho_linha/03_vendas_tamanho_linha.xlsx
     data/gold/ameacas_ruptura/04_ameacas_ruptura.xlsx
@@ -18,7 +19,8 @@ Regras (requerimento validado com o cliente):
     - Vendas líquidas: devoluções já entram negativas na fato_vendas.
     - Ranking (01): mensal, só o mês corrente da data de referência (dia 1 até o último dia com
       venda; vira o mês sozinho), top 20 referências por peças vendidas (empate: faturamento,
-      depois referência). Estoque atual = posição de hoje.
+      depois referência). Estoque atual = posição de hoje. A versão por loja aplica as mesmas
+      regras a cada loja separadamente (vendas e estoque só da loja; top 20 de cada uma).
     - Cobertura (dias) = estoque atual / venda média diária dos últimos 30 dias.
       Baixa < 20 dias · Adequada 20 a 45 · Excesso > 45 (ideal ~40).
       O relatório de cobertura lista só referências com estoque atual > 0 (as sem estoque que
@@ -43,7 +45,7 @@ from caminhos import CURATED as CUR
 from caminhos import RAW, pasta_relatorio
 from log_etapa import ativar_detalhe, detalhe, titulo
 from regras_cobertura import somente_com_estoque
-from regras_ranking import TOP_N, periodo_mes, rotulo_mes, top_mensal
+from regras_ranking import TOP_N, periodo_mes, rotulo_mes, top_mensal, top_mensal_por_loja
 
 
 JANELA_DIAS = 30        # janela da venda média
@@ -257,6 +259,35 @@ NOTA1 = (f"Coleção {COLECAO} · top {TOP_N} por peças vendidas em {rotulo_mes
          f"({MES_INI:%d/%m} a {MES_FIM:%d/%m/%Y}) · estoque atual · gerado em "
          f"{dt.datetime.now():%d/%m/%Y %H:%M}")
 salvar("ranking_produtos", "01_ranking_produtos.xlsx", [("Ranking", r1, f1)], nota=NOTA1)
+
+# Relatório 1 por loja: as mesmas regras, aplicadas a cada loja (top 20 de cada loja no mês)
+vendas_mes_loja = con.sql(f"""
+with v as (
+    select f.cnpj, s.referencia, sum(f.quantidade) as pecas_mes, sum(f.valor_liquido) as faturamento_mes
+    from fato_vendas f join sku s using (cod_produto)
+    where f.data between DATE '{MES_INI}' and DATE '{MES_FIM}'
+    group by all
+), e as (
+    select e.cnpj, s.referencia, sum(greatest(e.estoque, 0)) as estoque_loja
+    from fato_estoque e join sku s using (cod_produto) group by all
+)
+select l.codigo_loja, l.loja, v.referencia, v.pecas_mes, v.faturamento_mes,
+       coalesce(e.estoque_loja, 0) as estoque_loja
+from v join dim_loja l using (cnpj) left join e using (cnpj, referencia)
+""").df().merge(ATTR, on="referencia", how="left")
+r1l = top_mensal_por_loja(vendas_mes_loja, ordem_loja="codigo_loja",
+                          pecas="pecas_mes", faturamento="faturamento_mes")
+r1l = r1l[["loja", "rank", "referencia", "produto", "linha", "pecas_mes", "faturamento_mes",
+           "estoque_loja"]].rename(columns={
+    "loja": "Loja", "rank": "Rank", "referencia": "Referência", "produto": "Produto", "linha": "Linha",
+    "pecas_mes": "Peças vendidas", "faturamento_mes": "Faturamento líquido (R$)",
+    "estoque_loja": "Estoque atual na loja"})
+NOTA1L = (f"Coleção {COLECAO} · top {TOP_N} por peças vendidas em {rotulo_mes(MES_INI)} em cada loja "
+          f"({MES_INI:%d/%m} a {MES_FIM:%d/%m/%Y}) · estoque atual da loja · gerado em "
+          f"{dt.datetime.now():%d/%m/%Y %H:%M}")
+salvar("ranking_produtos", "01_ranking_produtos_lojas.xlsx", [
+    ("Ranking por loja", r1l, {"Peças vendidas": "qtd", "Faturamento líquido (R$)": "R$",
+                               "Estoque atual na loja": "qtd"})], nota=NOTA1L)
 
 # ---------------------------------------------------------------------
 # Relatório 2: cobertura x vendas (consolidado por referência)
